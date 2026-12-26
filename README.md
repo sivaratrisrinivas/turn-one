@@ -3,7 +3,7 @@
 Wordle meets car racing: 6 tries a day to survive the first corner and finish first, plus 12 night tracks and an endless 3-life mode when you want to keep driving.
 
 - **Play live:** [turn-one-zeta.vercel.app](https://turn-one-zeta.vercel.app)
-- **Demo video (52s):** [Watch turn-one-demo.mp4](docs/media/turn-one-demo.mp4)
+- **Demo video (26s):** [Watch turn-one-demo.mp4](docs/media/turn-one-demo.mp4)
 
 ## Screenshots
 
