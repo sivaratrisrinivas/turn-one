@@ -1,20 +1,35 @@
 # Turn One
 
-## Description
+Wordle meets car racing: 6 tries a day to survive the first corner and finish first, plus 12 night tracks and an endless 3-life mode when you want to keep driving.
 
-Turn One is a daily 8-second night-circuit racing puzzle with an Endless Night Gauntlet survival mode. Every day drops every player into the same deterministic 16-car Turn-1 pileup with 6 live attempts to weave from P16 to P1 untouched.
+- **Play live:** [turn-one-zeta.vercel.app](https://turn-one-zeta.vercel.app)
+- **Demo video (52s):** [Watch turn-one-demo.mp4](docs/media/turn-one-demo.mp4)
 
-Before each run, a brisk 5-red-lights F1 gantry counts down to lights out. Timing your launch grants a speed boost off P16, while jumping early triggers wheelspin bog. While actively driving, all non-essential UI melts away so 100% of your attention stays on the tarmac, headlights, ruby brake lights, and oncoming cars.
+## Screenshots
 
-Includes a date-seeded Daily Turn One, a 12-Circuit Night World Tour with Bronze/Silver/Gold medals (36 total) and physical track traits (street walls, wet tarmac, oil patches, mid-pack chain-reaction incidents), **Endless Night Gauntlet** (seamless sector-to-sector chaining across all 12 circuits with 3 chassis lives, 1.2s invulnerability recovery, 3-clean-sector chassis repair, escalating pace, and near-miss combo scoring), zero-backend "?ghost=..." challenge links, and an All-6-Attempts Swarm Replay with 1-click 8-second WebM clip export.
+![5-red-lights launch gantry on the night grid](docs/images/01-launch-gantry.png)
+![Attempt 3 weave with crash marks, intent arrows, and prior ghosts](docs/images/02-telemetry-weave.png)
+![Timing Sheet win modal with Swarm Replay, 8s clip export, share card, and challenge link](docs/images/03-timing-sheet.png)
+![12-Circuit Night World Tour modal with track traits](docs/images/04-world-tour.png)
 
-## Motivation
+## Why I built this
 
-Turn 1 of a race is pure pattern recognition under pressure. Inspired by Sunil Pai's Second Nature game-feel catalog, Wordle's 6-try daily deduction loop, and F1 pit-wall telemetry hardware, Turn One pairs a tight 8-second daily ritual with an endless arcade survival gauntlet.
+I read Sunil Pai's [Second Nature](https://secondnature.sunilpai.dev) post and wanted to mix the games I actually love: Wordle, Mario, Contra, and car racing. Most racing games reset everything when you wreck, but the first corner is really a memory puzzle under pressure. Therefore every crash in Turn One leaves marks on the road so each try teaches you the exact line for the next one.
 
-## Quick Start
+## How it works
 
-Requirements: Node.js 22+ and npm.
+1. **5 red lights, then go:** Every day drops everyone into the exact same 8-second, 16-car corner. Time your start right as the lights go out for a clean jump off last place.
+2. **Try 1 is blind, then the road remembers:** You only see headlights and brake lights on your first run, but every wreck stamps a numbered mark on the asphalt, reveals arrows showing where the other cars cut, and replays your old failed drives right beside you.
+3. **Zero distractions while driving:** The second the lights go out, every extra button fades off the screen so your eyes stay on the road and cars.
+4. **Keep driving or race a friend:** Switch to the 12-track Night World Tour (with street walls, rain, oil patches, and 36 medals) or Endless Night Gauntlet (3 lives, nonstop corners). Beat any track and your whole run packs into one link so a friend can race your exact drive with no account or login.
+
+## Stack
+
+TypeScript, Next.js, HTML5 Canvas, Web Audio API, and Vercel.
+
+## Quick start
+
+Needs Node.js 22+ and npm. No API keys or `.env` setup required.
 
 ```bash
 git clone https://github.com/sivaratrisrinivas/turn-one.git
@@ -23,25 +38,12 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:3000`. Run `npm test` to verify all 17 engine tests.
 
-To run the automated test suite (determinism, 5-red-lights launch, mid-pack chain reactions, street walls, medal rules, v2/v1 ghost codec, near-miss boost, Endless Night Gauntlet sector chaining / lives / repair / combo scoring, and P1 solvability across all 12 Championship circuits and 31 consecutive daily seeds):
+## Credits
 
-```bash
-npm test
-npx tsc --noEmit
-npm run build
-```
+Inspired by Sunil Pai's (`@threepointone`) [Second Nature](https://secondnature.sunilpai.dev) catalog of game-feel tricks.
 
-## Usage
+## More details
 
-- **Launch:** Press Space to trigger the 5-red-lights F1 gantry, then tap Space or Up right at lights out for a Perfect Launch (+14 KPH).
-- **Steer:** Left / Right Arrow keys or A / D (on mobile, tap and hold the machined bottom steering paddles).
-- **Brake:** Down Arrow or S (on mobile, tap and hold Brake). Throttle is automatic.
-- **Modes:** Switch between Daily Turn One, the 12-Circuit Night World Tour (TOUR), and Endless Night Gauntlet (GAUNTLET) in the top telemetry strip.
-- **Ghosts & Audio:** Toggle prior-attempt phosphor-green ghosts with GHOSTS: ON/OFF and mute/unmute Web Audio effects with AUDIO.
-- **Swarm Replay, Share & Challenge:** On the Timing Sheet modal, open Swarm Replay to scrub all attempts simultaneously at 1.0x or 0.5x slow-mo and click Save 8s Clip to download a `.webm` video, or copy a zero-spoiler share card / `?ghost=...` challenge link.
-
-## Contributing
-
-Issues and pull requests are welcome. Keep the simulation in `src/game/engine.ts` pure and deterministic (no `Math.random()`), and make sure `npm test`, `npx tsc --noEmit`, and `npm run build` pass before opening a pull request.
+Architecture, controls, simulation rules, medal thresholds, and test coverage live in [docs/details.md](docs/details.md).
