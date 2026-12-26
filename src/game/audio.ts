@@ -339,6 +339,29 @@ export class TurnOneAudio {
     }
   }
 
+
+  public playRepairChime(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [587.33, 739.99, 880]; // D5 F#5 A5 crisp repair triad
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * 0.055;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(0.085, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.3);
+    });
+  }
+
   public playFinish(): void {
     if (this.muted) return;
     const ctx = this.ensureContext();

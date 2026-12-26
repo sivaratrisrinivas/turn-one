@@ -137,7 +137,7 @@ export function encodeGhostChallenge(
 ): string {
   const clippedInputs = inputs.slice(0, MAX_TICKS);
   const rle = rleEncodeInputs(clippedInputs);
-  const isPractice = mode.kind === "practice";
+  const isPractice = mode.kind !== "daily";
   const trackIdx = Math.max(0, CHAMPIONSHIP_TRACK_IDS.indexOf(mode.trackId));
   const launchCode = LAUNCH_TO_CODE[launchQuality] ?? 0;
   // Byte 1: bit 0 = isPractice, bits 1..4 = trackIdx (0..15), bits 5..6 = launchCode (0..2)
@@ -154,7 +154,7 @@ export function encodeGhostChallenge(
   buf[offset++] = (finishMs >> 8) & 0xff;
   buf[offset++] = finishMs & 0xff;
 
-  if (!isPractice) {
+  if (mode.kind === "daily") {
     const days = dateStrToDays(mode.dateStr);
     buf[offset++] = (days >> 8) & 0xff;
     buf[offset++] = days & 0xff;

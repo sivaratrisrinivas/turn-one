@@ -151,7 +151,7 @@ test("street walls forensic crash message on Monaco", () => {
   for (let i = 0; i < 180 && sim.status !== "crashed"; i++) {
     stepSimulation(sim, { left: true, right: false, brake: false });
   }
-  assert.equal(sim.status, "crashed");
+  assert.equal(String(sim.status), "crashed");
   assert.match(sim.crash!.message, /Sainte Dévote street wall/);
 });
 
@@ -362,4 +362,102 @@ test("solvability: today (2026-12-26) + 30 consecutive future daily seeds are be
     );
     assert.equal(result.position, 1, `Daily seed ${dateStr} finished P${result.position} instead of P1`);
   }
+});
+
+import { getGauntletMode } from "../src/game/tracks.ts";
+import { GAUNTLET_INVULN_SECONDS, GAUNTLET_MAX_LIVES } from "../src/game/engine.ts";
+import { formatGauntletShareCard } from "../src/game/share.ts";
+
+test("gauntlet: seamless sector-to-sector chaining without stopping + pace escalation", () => {
+  const sim = createSimulation(getGauntletMode("gauntlet-chain-test"));
+  assert.ok(sim.gauntlet !== null);
+  assert.equal(sim.gauntlet!.sector, 1);
+  assert.equal(sim.gauntlet!.lives, GAUNTLET_MAX_LIVES);
+
+  // Steer cleanly using safe waypoints across Sector 1 into Sector 2
+  for (let step = 0; step < 650 && sim.gauntlet!.sector === 1; step++) {
+    const p = sim.player;
+    const wps = sim.safeControlWaypoints;
+    let targetD = 0;
+    let targetV = 66;
+    for (let i = 0; i < wps.length - 1; i++) {
+      if (p.s + 10 <= wps[i + 1].s) {
+        const t = Math.max(0, Math.min(1, (p.s + 10 - wps[i].s) / Math.max(1, wps[i + 1].s - wps[i].s)));
+        targetD = wps[i].d + (wps[i + 1].d - wps[i].d) * t;
+        targetV = wps[i].targetV + (wps[i + 1].targetV - wps[i].targetV) * t;
+        break;
+      }
+    }
+    const err = targetD - (p.d + p.vd * 0.14);
+    stepSimulation(sim, { left: err < -0.25, right: err > 0.25, brake: p.v > targetV + 2.5 });
+  }
+
+  assert.equal(sim.status, "running", "Gauntlet must keep running seamlessly across sectors");
+  assert.equal(sim.gauntlet!.sector, 2);
+  assert.equal(sim.gauntlet!.sectorsCleared, 1);
+  assert.equal(sim.track.id, "spa-la-source");
+  assert.ok(sim.gauntlet!.paceMultiplier > 1.05);
+  assert.ok(sim.player.v > 40, "Speed must carry over into Sector 2");
+  assert.ok(sim.gauntlet!.score > 500);
+});
+
+test("gauntlet: 3-life damage, 180ms hit-stop, 1.2s invulnerability, and game over at 0 lives", () => {
+  const sim = createSimulation(getGauntletMode("gauntlet-lives-test"));
+
+  // Drive into left barrier until first damage hit
+  for (let i = 0; i < 180 && sim.gauntlet!.lives === 3; i++) {
+    stepSimulation(sim, { left: true, right: false, brake: false });
+  }
+  assert.equal(sim.gauntlet!.lives, 2);
+  assert.equal(sim.status, "running");
+  assert.equal(sim.hitStopTimer, HIT_STOP_SECONDS);
+  assert.equal(sim.gauntlet!.invulnTimer, GAUNTLET_INVULN_SECONDS);
+
+  // During 1.2s invulnerability, holding left into the wall must NOT take another hit
+  for (let i = 0; i < 45; i++) {
+    stepSimulation(sim, { left: true, right: false, brake: false });
+  }
+  assert.equal(sim.gauntlet!.lives, 2, "Invulnerability must prevent double-hit");
+
+  // Keep steering into wall until all 3 lives are exhausted -> clean game over
+  for (let i = 0; i < 600 && sim.gauntlet!.lives > 0; i++) {
+    stepSimulation(sim, { left: true, right: false, brake: false });
+  }
+  assert.equal(sim.gauntlet!.lives, 0);
+  assert.equal(sim.status, "crashed");
+
+  const card = formatGauntletShareCard(sim.gauntlet!, sim.time);
+  assert.match(card, /TURN ONE · NIGHT GAUNTLET ⚡/);
+});
+
+test("gauntlet: 3 consecutive clean sectors repair +1 lost life (capped at 3)", () => {
+  const sim = createSimulation(getGauntletMode("gauntlet-repair-test"));
+  sim.gauntlet!.lives = 2;
+  sim.gauntlet!.cleanSectorStreak = 2;
+  sim.gauntlet!.tookDamageInSector = false;
+
+  // Cross sector finish line cleanly for the 3rd consecutive clean sector
+  sim.player.s = sim.track.finishS - 0.1;
+  stepSimulation(sim, { left: false, right: false, brake: false });
+
+  assert.equal(sim.gauntlet!.lives, 3, "3rd clean sector must repair +1 lost chassis life");
+  assert.equal(sim.gauntlet!.repairEvents, 1);
+  assert.ok((sim.gauntlet!.bannerText ?? "").includes("CHASSIS REPAIRED +1"));
+});
+
+test("gauntlet: near-miss combo multiplier increases score and resets on hit", () => {
+  const sim = createSimulation(getGauntletMode("gauntlet-combo-test"));
+  const car15 = sim.aiCars.find((c) => c.id === 15)!;
+  const sideSign = car15.d >= 0 ? -1 : 1;
+
+  for (let step = 0; step < 120 && sim.gauntlet!.combo === 1; step++) {
+    const c15 = sim.aiCars.find((c) => c.id === 15)!;
+    const desiredD = c15.d + sideSign * 2.35;
+    const err = desiredD - (sim.player.d + sim.player.vd * 0.12);
+    stepSimulation(sim, { left: err < -0.1, right: err > 0.1, brake: false });
+  }
+
+  assert.ok(sim.gauntlet!.combo >= 2, "Near-miss must increment Gauntlet combo multiplier");
+  assert.ok(sim.gauntlet!.maxCombo >= 2);
+  assert.ok(sim.gauntlet!.score > 250);
 });

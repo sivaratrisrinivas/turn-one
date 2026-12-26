@@ -788,14 +788,15 @@ export function renderSimulation(
   // 3. Previous best subtle reference line
   drawBestLine(ctx, bestPath);
 
-  // 4. Burned phosphor-amber telemetry vectors (unlocked on crash)
-  drawTelemetryVectors(ctx, state.chalkArrows, unlockedChalkS);
+  // 4. Burned phosphor-amber telemetry vectors (unlocked on crash, or dynamic 200m preview in Gauntlet)
+  const effectiveChalkS = state.gauntlet ? state.player.s + 205 : unlockedChalkS;
+  drawTelemetryVectors(ctx, state.chalkArrows, effectiveChalkS);
 
 
   // 4b. Mid-pack chain-reaction telemetry zone (unlocked with chalk) + live impact debris
   if (state.chainReaction) {
     const cr = state.chainReaction;
-    if (unlockedChalkS >= cr.triggerS - 25) {
+    if (effectiveChalkS >= cr.triggerS - 25) {
       ctx.save();
       ctx.translate(cr.impactX, cr.impactY);
       ctx.strokeStyle = "rgba(255, 176, 32, 0.78)";
@@ -876,7 +877,11 @@ export function renderSimulation(
     );
   }
 
-  // 8. Player Car (crisp signal-white / lime telemetry livery)
+  // 8. Player Car (with 1.2s invulnerability flicker + cyan shield ring in Gauntlet)
+  const isInvuln = Boolean(state.gauntlet && state.gauntlet.invulnTimer > 0);
+  const flickerHide = isInvuln && Math.floor(state.tick / 4) % 2 === 1;
+  ctx.save();
+  if (flickerHide) ctx.globalAlpha = 0.35;
   drawSculptedCar(
     ctx,
     state.player.x,
@@ -891,6 +896,14 @@ export function renderSimulation(
     "player",
     state.player.boostTimer > 0
   );
+  if (isInvuln) {
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
+    ctx.lineWidth = 0.22;
+    ctx.beginPath();
+    ctx.arc(state.player.x, state.player.y, 2.75, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
 
   // 9. Directional Hot Titanium Near-Miss Sparks + XX CM Telemetry Callout
   for (const ev of state.nearMissEvents) {
@@ -1031,6 +1044,37 @@ export function renderSimulation(
     ctx.lineTo(width - pad, height - pad);
     ctx.lineTo(width - pad, height - pad - arm);
     ctx.stroke();
+    ctx.restore();
+  }
+
+
+  // Non-blocking pit-wall telemetry flash on Gauntlet sector transition / repair / hit
+  if (state.gauntlet && state.gauntlet.bannerText && state.gauntlet.bannerTimer > 0 && !replayWatermark) {
+    ctx.save();
+    const alpha = Math.min(1, state.gauntlet.bannerTimer / 0.45);
+    ctx.globalAlpha = alpha;
+    const text = state.gauntlet.bannerText;
+    ctx.font = "bold 11px monospace";
+    const tw = ctx.measureText(text).width;
+    const bw = tw + 28;
+    const bx = (width - bw) * 0.5;
+    const by = 48;
+    const isRepair = text.includes("REPAIRED");
+    const isHit = text.includes("CHASSIS HIT");
+    const accent = isRepair ? "#34D399" : isHit ? "#FF3B30" : "#FFB020";
+
+    ctx.fillStyle = "rgba(11, 13, 16, 0.86)";
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, 26, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, width * 0.5, by + 13);
     ctx.restore();
   }
 

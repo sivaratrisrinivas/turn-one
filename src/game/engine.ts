@@ -13,7 +13,7 @@ import type {
   TrackDef,
 } from "./types.ts";
 import { createPrng, randRange } from "./prng.ts";
-import { getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
+import { CHAMPIONSHIP_TRACK_IDS, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
 import { packInput, unpackInput } from "./ghostCodec.ts";
 
 export const DT = 1 / 60;
@@ -22,6 +22,9 @@ export const TURN_GRACE_SECONDS = 0.12;
 export const NEAR_MISS_BOOST_SECONDS = 0.35;
 export const NEAR_MISS_BAND_METERS = 1.15;
 export const MAX_ATTEMPTS = 6;
+export const GAUNTLET_MAX_LIVES = 3;
+export const GAUNTLET_INVULN_SECONDS = 1.2;
+export const GAUNTLET_MAX_PACE = 1.65;
 
 const PLAYER_START_V = 50; // m/s (~180 km/h rolling Turn-1 launch)
 const PLAYER_MAX_V = 73; // m/s (~263 km/h)
@@ -495,6 +498,29 @@ export function createSimulation(
     pathHistory: [{ x: startWorld.x, y: startWorld.y, s: 0 }],
     recentTrail: [{ x: startWorld.x, y: startWorld.y, heading: startWorld.heading }],
     recordedInputs: [],
+    gauntlet:
+      mode.kind === "gauntlet"
+        ? {
+            sector: 1,
+            sectorsCleared: 0,
+            lives: GAUNTLET_MAX_LIVES,
+            maxLives: GAUNTLET_MAX_LIVES,
+            invulnTimer: 0,
+            paceMultiplier: 1.0,
+            score: 0,
+            combo: 1,
+            maxCombo: 1,
+            totalOvertakes: 0,
+            cleanSectorStreak: 0,
+            tookDamageInSector: false,
+            sectorStartTime: 0,
+            furthestCircuitName: track.name,
+            bannerText: `SECTOR 1 · ${track.name.toUpperCase()}`,
+            bannerTimer: 2.0,
+            repairEvents: 0,
+            damageEvents: 0,
+          }
+        : null,
     safeControlWaypoints: safe.waypoints,
   };
 }
@@ -579,10 +605,21 @@ export function stepSimulation(state: SimState, input: InputState): void {
   );
   const localGrip = player.onOil ? track.grip * 0.58 : track.grip;
 
+  const g = state.gauntlet;
+  if (g) {
+    if (g.invulnTimer > 0) g.invulnTimer = Math.max(0, g.invulnTimer - DT);
+    if (g.bannerTimer > 0) {
+      g.bannerTimer = Math.max(0, g.bannerTimer - DT);
+      if (g.bannerTimer === 0) g.bannerText = null;
+    }
+  }
+  const pace = g ? g.paceMultiplier : 1.0;
+
   // Longitudinal speed physics
   player.isBraking = input.brake;
+  const baseMaxV = PLAYER_MAX_V * (1 + (pace - 1) * 0.55);
   const maxAllowedV =
-    player.boostTimer > 0 ? PLAYER_MAX_V + PLAYER_BOOST_BONUS_V : PLAYER_MAX_V;
+    player.boostTimer > 0 ? baseMaxV + PLAYER_BOOST_BONUS_V : baseMaxV;
   if (input.brake) {
     player.v = Math.max(PLAYER_MIN_V, player.v - 48 * localGrip * DT);
   } else if (player.bogTimer > 0) {
@@ -591,10 +628,10 @@ export function stepSimulation(state: SimState, input: InputState): void {
     player.v = Math.min(maxAllowedV, player.v + 42 * localGrip * DT);
   } else if (player.launchSurgeTimer > 0) {
     player.v = Math.min(PLAYER_MAX_V + 3.0, player.v + 32 * localGrip * DT);
-  } else if (player.v > PLAYER_MAX_V) {
-    player.v = Math.max(PLAYER_MAX_V, player.v - 18 * DT);
+  } else if (player.v > baseMaxV) {
+    player.v = Math.max(baseMaxV, player.v - 18 * DT);
   } else {
-    player.v = Math.min(PLAYER_MAX_V, player.v + 23 * localGrip * DT);
+    player.v = Math.min(baseMaxV, player.v + 23 * localGrip * pace * DT);
   }
 
   // Lateral steering + cornering centrifugal drift
@@ -623,10 +660,11 @@ export function stepSimulation(state: SimState, input: InputState): void {
     state.recentTrail.shift();
   }
 
-  // Update 15 deterministic AI cars
+  // Update 15 deterministic AI cars (scaled by sector time & pace in Gauntlet)
+  const aiTime = g ? (state.time - g.sectorStartTime) * g.paceMultiplier : state.time;
   let carsAhead = 0;
   for (let i = 0; i < state.aiSpecs.length; i++) {
-    const car = evaluateAiCar(track, state.aiSpecs[i], state.time);
+    const car = evaluateAiCar(track, state.aiSpecs[i], aiTime);
     state.aiCars[i] = car;
     if (car.s > player.s) {
       carsAhead += 1;
@@ -636,7 +674,15 @@ export function stepSimulation(state: SimState, input: InputState): void {
   state.lastPosition = state.position;
   state.position = carsAhead + 1;
   if (state.position < state.lastPosition) {
+    const gained = state.lastPosition - state.position;
     state.overtakeEvents.push({ tick: state.tick, newPosition: state.position });
+    if (g) {
+      g.totalOvertakes += gained;
+      g.score += gained * 120 * g.combo;
+    }
+  }
+  if (g) {
+    g.score += Math.round(player.v * DT * 2.2 * g.combo);
   }
 
   // Speed changes the lens
@@ -653,53 +699,76 @@ export function stepSimulation(state: SimState, input: InputState): void {
   // Barrier / Street Wall collision check
   const maxSafeD = world.halfWidth - CAR_HALF_WIDTH - (track.streetWalls ? 0.05 : 0.15);
   if (Math.abs(player.d) > maxSafeD) {
-    const isInside =
-      Math.abs(world.curvature) > 0.003 &&
-      Math.sign(player.d) === Math.sign(world.curvature);
-    const sideLabel = track.streetWalls && track.wallName
-      ? track.wallName
-      : isInside
-      ? "inside apex barrier"
-      : Math.abs(world.curvature) > 0.003
-      ? "outside corner wall"
-      : player.d < 0
-      ? "left track barrier"
-      : "right track barrier";
-    triggerCrash(state, {
-      time: state.time,
-      s: player.s,
-      position: state.position,
-      message: `Clipped the ${sideLabel} at ${state.time.toFixed(1)}s`,
-      culpritCarId: null,
-      culpritArchetype: "barrier",
-      x: player.x,
-      y: player.y,
-      heading: player.heading,
-    });
-    return;
-  }
-
-  // Car-to-car collision check
-  for (const car of state.aiCars) {
-    const ds = Math.abs(player.s - car.s);
-    if (ds > CAR_HALF_LENGTH * 2.15) continue;
-    const dd = Math.abs(player.d - car.d);
-    const extraSpinWidth = car.isSpinning ? 0.55 : 0;
-    const normS = ds / (CAR_HALF_LENGTH * 1.95);
-    const normD = dd / (CAR_HALF_WIDTH * 1.95 + extraSpinWidth);
-    if (normS * normS + normD * normD < 1.0) {
-      triggerCrash(state, {
+    if (g && g.invulnTimer > 0) {
+      // Clamp cleanly inside wall during invulnerability recovery
+      player.d = Math.sign(player.d) * (maxSafeD - 0.15);
+      player.vd = 0;
+    } else {
+      const isInside =
+        Math.abs(world.curvature) > 0.003 &&
+        Math.sign(player.d) === Math.sign(world.curvature);
+      const sideLabel =
+        track.streetWalls && track.wallName
+          ? track.wallName
+          : isInside
+          ? "inside apex barrier"
+          : Math.abs(world.curvature) > 0.003
+          ? "outside corner wall"
+          : player.d < 0
+          ? "left track barrier"
+          : "right track barrier";
+      const crashInfo: CrashInfo = {
         time: state.time,
         s: player.s,
         position: state.position,
-        message: formatForensicCarMessage(car, state.time),
-        culpritCarId: car.id,
-        culpritArchetype: car.archetype,
-        x: (player.x + car.x) * 0.5,
-        y: (player.y + car.y) * 0.5,
+        message: `Clipped the ${sideLabel} at ${state.time.toFixed(1)}s`,
+        culpritCarId: null,
+        culpritArchetype: "barrier",
+        x: player.x,
+        y: player.y,
         heading: player.heading,
-      });
-      return;
+      };
+      if (g) {
+        const survived = handleGauntletDamage(state, crashInfo, -Math.sign(player.d || 1) * 2.4);
+        if (!survived) return;
+      } else {
+        triggerCrash(state, crashInfo);
+        return;
+      }
+    }
+  }
+
+  // Car-to-car collision check (skipped during Gauntlet invulnerability flicker)
+  if (!g || g.invulnTimer <= 0) {
+    for (const car of state.aiCars) {
+      const ds = Math.abs(player.s - car.s);
+      if (ds > CAR_HALF_LENGTH * 2.15) continue;
+      const dd = Math.abs(player.d - car.d);
+      const extraSpinWidth = car.isSpinning ? 0.55 : 0;
+      const normS = ds / (CAR_HALF_LENGTH * 1.95);
+      const normD = dd / (CAR_HALF_WIDTH * 1.95 + extraSpinWidth);
+      if (normS * normS + normD * normD < 1.0) {
+        const crashInfo: CrashInfo = {
+          time: state.time,
+          s: player.s,
+          position: state.position,
+          message: formatForensicCarMessage(car, state.time),
+          culpritCarId: car.id,
+          culpritArchetype: car.archetype,
+          x: (player.x + car.x) * 0.5,
+          y: (player.y + car.y) * 0.5,
+          heading: player.heading,
+        };
+        if (g) {
+          const nudgeDir = player.d >= car.d ? 1 : -1;
+          const survived = handleGauntletDamage(state, crashInfo, nudgeDir * 2.2);
+          if (!survived) return;
+          break;
+        } else {
+          triggerCrash(state, crashInfo);
+          return;
+        }
+      }
     }
   }
 
@@ -724,10 +793,15 @@ export function stepSimulation(state: SimState, input: InputState): void {
         state.closestShaveCarId = car.id;
       }
 
+      if (g) {
+        g.combo += 1;
+        g.maxCombo = Math.max(g.maxCombo, g.combo);
+        g.score += 250 * g.combo;
+      }
       state.nearMissEvents.push({
         tick: state.tick,
         carId: car.id,
-        streak: state.nearMissCount,
+        streak: g ? g.combo - 1 : state.nearMissCount,
         shaveMeters,
         x: (player.x + car.x) * 0.5,
         y: (player.y + car.y) * 0.5,
@@ -737,7 +811,9 @@ export function stepSimulation(state: SimState, input: InputState): void {
 
   // Checkered line check
   if (player.s >= track.finishS) {
-    if (state.position === 1) {
+    if (g) {
+      advanceGauntletSector(state);
+    } else if (state.position === 1) {
       state.status = "finished";
     } else {
       triggerCrash(state, {
@@ -753,6 +829,104 @@ export function stepSimulation(state: SimState, input: InputState): void {
       });
     }
   }
+}
+
+
+function handleGauntletDamage(
+  state: SimState,
+  info: CrashInfo,
+  lateralNudge: number
+): boolean {
+  const g = state.gauntlet!;
+  g.lives = Math.max(0, g.lives - 1);
+  g.combo = 1;
+  g.cleanSectorStreak = 0;
+  g.tookDamageInSector = true;
+  g.damageEvents += 1;
+
+  state.hitStopTimer = HIT_STOP_SECONDS;
+  state.camera.shakeTimer = 0.28;
+  state.camera.shakeIntensity = 7;
+
+  if (g.lives <= 0) {
+    triggerCrash(state, info);
+    return false;
+  }
+
+  // Survive: grant 1.2s invulnerability flicker and gently separate from wreck/wall
+  g.invulnTimer = GAUNTLET_INVULN_SECONDS;
+  const hw = sampleTrack(state.track, state.player.s).halfWidth;
+  state.player.d = clamp(state.player.d + lateralNudge, -(hw - 2.2), hw - 2.2);
+  state.player.vd = 0;
+  state.player.v = Math.max(36, state.player.v * 0.78);
+  g.bannerText = `CHASSIS HIT · ${g.lives}/${g.maxLives} LIVES`;
+  g.bannerTimer = 1.6;
+  return true;
+}
+
+function advanceGauntletSector(state: SimState): void {
+  const g = state.gauntlet!;
+  const prevFinishS = state.track.finishS;
+  g.sectorsCleared += 1;
+  g.score += 500 * g.sector * g.combo;
+
+  let repaired = false;
+  if (!g.tookDamageInSector) {
+    g.cleanSectorStreak += 1;
+    if (g.cleanSectorStreak >= 3) {
+      g.cleanSectorStreak = 0;
+      if (g.lives < g.maxLives) {
+        g.lives += 1;
+        g.repairEvents += 1;
+        repaired = true;
+      }
+    }
+  } else {
+    g.cleanSectorStreak = 0;
+  }
+
+  g.sector += 1;
+  g.tookDamageInSector = false;
+  g.paceMultiplier = Math.min(GAUNTLET_MAX_PACE, 1 + (g.sector - 1) * 0.07);
+  g.sectorStartTime = state.time;
+
+  const nextTrackId =
+    CHAMPIONSHIP_TRACK_IDS[(g.sector - 1) % CHAMPIONSHIP_TRACK_IDS.length];
+  const nextTrack = getTrack(nextTrackId);
+  const rng = createPrng(`${state.mode.seed}-sector-${g.sector}`);
+  const safe = buildSafeCorridor(nextTrack, rng);
+  const { specs: aiSpecs, chainReaction } = buildAiSpecs(nextTrack, rng, safe);
+
+  state.track = nextTrack;
+  state.aiSpecs = aiSpecs;
+  state.aiCars = aiSpecs.map((spec) => evaluateAiCar(nextTrack, spec, 0));
+  state.chainReaction = chainReaction;
+  state.chalkArrows = buildChalkArrows(nextTrack, aiSpecs);
+  state.safeControlWaypoints = safe.waypoints;
+  state.nearMissCarIds = [];
+  g.furthestCircuitName = nextTrack.name;
+
+  // Seamlessly carry over player speed & clamped lateral offset with zero pause
+  const carryS = Math.max(0, state.player.s - prevFinishS);
+  const nextHw = sampleTrack(nextTrack, carryS).halfWidth;
+  state.player.s = carryS;
+  state.player.d = clamp(state.player.d, -(nextHw - 2.2), nextHw - 2.2);
+  const newWorld = trackToWorld(nextTrack, state.player.s, state.player.d);
+  state.player.x = newWorld.x;
+  state.player.y = newWorld.y;
+  state.player.heading = newWorld.heading;
+
+  // Snap camera cleanly onto new sector origin so there is zero camera jump
+  state.camera.x = newWorld.x + Math.cos(newWorld.heading) * 16;
+  state.camera.y = newWorld.y + Math.sin(newWorld.heading) * 16;
+  state.position = 16;
+  state.lastPosition = 16;
+
+  const pct = Math.round((g.paceMultiplier - 1) * 100);
+  g.bannerText = repaired
+    ? `SECTOR ${g.sector} · ${nextTrack.name.toUpperCase()} · CHASSIS REPAIRED +1`
+    : `SECTOR ${g.sector} · ${nextTrack.name.toUpperCase()} · +${pct}% PACE`;
+  g.bannerTimer = 2.4;
 }
 
 function triggerCrash(state: SimState, info: CrashInfo): void {

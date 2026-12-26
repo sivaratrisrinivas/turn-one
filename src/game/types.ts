@@ -16,7 +16,8 @@ export type LaunchQuality = "perfect" | "normal" | "bog";
 
 export type GameMode =
   | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string }
-  | { kind: "practice"; trackId: TrackId; label: string; seed: string };
+  | { kind: "practice"; trackId: TrackId; label: string; seed: string }
+  | { kind: "gauntlet"; trackId: TrackId; seed: string };
 
 export type Archetype =
   | "early-braker"
@@ -197,6 +198,7 @@ export interface SimState {
   pathHistory: { x: number; y: number; s: number }[];
   recentTrail: { x: number; y: number; heading: number }[];
   recordedInputs: number[];
+  gauntlet: GauntletState | null;
   safeControlWaypoints: { s: number; d: number; targetV: number }[];
 }
 
@@ -263,3 +265,31 @@ export interface MedalProgress {
 }
 
 export type ChampionshipProgress = Record<TrackId, MedalProgress>;
+
+export interface GauntletState {
+  sector: number;
+  sectorsCleared: number;
+  lives: number;
+  maxLives: number;
+  invulnTimer: number;
+  paceMultiplier: number;
+  score: number;
+  combo: number;
+  maxCombo: number;
+  totalOvertakes: number;
+  cleanSectorStreak: number;
+  tookDamageInSector: boolean;
+  sectorStartTime: number;
+  furthestCircuitName: string;
+  bannerText: string | null;
+  bannerTimer: number;
+  repairEvents: number;
+  damageEvents: number;
+}
+
+export interface GauntletBest {
+  bestScore: number;
+  bestSectors: number;
+  bestCircuitName: string;
+  bestTime: number;
+}

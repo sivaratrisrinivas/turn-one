@@ -17,6 +17,7 @@ import {
 } from "@/game/ghostCodec";
 import {
   getDailyMode,
+  getGauntletMode,
   getPracticeMode,
   getTodayDateStr,
   getTrack,
@@ -26,10 +27,13 @@ import {
   createEmptyChampionship,
   createEmptySession,
   evaluateMedals,
+  formatGauntletShareCard,
   formatShareCard,
   loadChampionshipProgress,
+  loadGauntletBest,
   loadSession,
   recordChampionshipWin,
+  saveGauntletBest,
   saveSession,
 } from "@/game/share";
 import { hashString } from "@/game/prng";
@@ -42,12 +46,13 @@ import type {
   ChampionshipProgress,
   CrashScar,
   GameMode,
+  GauntletBest,
+  GauntletState,
   GhostReplay,
   InputState,
   LaunchQuality,
   SessionState,
   SimState,
-  TrackId,
 } from "@/game/types";
 
 interface HudSnapshot {
@@ -61,7 +66,7 @@ interface HudSnapshot {
   hitStopActive: boolean;
   nearMissCount: number;
   boostActive: boolean;
-  onOil: boolean;
+  gauntlet: GauntletState | null;
 }
 
 type GantryPhase = "idle" | "counting" | "go";
@@ -75,6 +80,14 @@ export default function TurnOneGame() {
   const [championship, setChampionship] = useState<ChampionshipProgress>(() =>
     createEmptyChampionship()
   );
+  const [gauntletBest, setGauntletBest] = useState<GauntletBest>(() => ({
+    bestScore: 0,
+    bestSectors: 0,
+    bestCircuitName: "Monza Bottleneck",
+    bestTime: 0,
+  }));
+  const [gauntletNewPb, setGauntletNewPb] = useState<boolean>(false);
+
   const [showTourModal, setShowTourModal] = useState<boolean>(false);
   const [showSwarmModal, setShowSwarmModal] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
@@ -99,7 +112,7 @@ export default function TurnOneGame() {
     hitStopActive: false,
     nearMissCount: 0,
     boostActive: false,
-    onOil: false,
+    gauntlet: null,
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -113,7 +126,6 @@ export default function TurnOneGame() {
   const crashScarsRef = useRef<CrashScar[]>([]);
   const challengerGhostRef = useRef<GhostReplay | null>(null);
 
-  // Gantry refs
   const gantryTimersRef = useRef<number[]>([]);
   const gantryPhaseRef = useRef<GantryPhase>("idle");
   const lightsOutTimestampRef = useRef<number>(0);
@@ -121,6 +133,7 @@ export default function TurnOneGame() {
 
   const track = useMemo(() => getTrack(mode.trackId), [mode.trackId]);
   const totalMedals = useMemo(() => countTotalMedals(championship), [championship]);
+  const isGauntlet = mode.kind === "gauntlet";
 
   const clearGantryTimers = useCallback(() => {
     for (const id of gantryTimersRef.current) {
@@ -141,11 +154,16 @@ export default function TurnOneGame() {
       hitStopActive: sim.hitStopTimer > 0,
       nearMissCount: sim.nearMissCount,
       boostActive: sim.player.boostTimer > 0,
-      onOil: sim.player.onOil,
+      gauntlet: sim.gauntlet ? { ...sim.gauntlet } : null,
     });
   }, []);
 
   const rebuildSessionVisuals = useCallback((activeMode: GameMode, sess: SessionState) => {
+    if (activeMode.kind === "gauntlet") {
+      crashScarsRef.current = [];
+      attemptGhostsRef.current = [];
+      return;
+    }
     const scars: CrashScar[] = [];
     const ghosts: GhostReplay[] = [];
 
@@ -176,10 +194,11 @@ export default function TurnOneGame() {
     attemptGhostsRef.current = ghosts;
   }, []);
 
-  // Load championship progress & ?ghost=... on mount
+  // Load championship progress, gauntlet PB & ?ghost=... on mount
   useEffect(() => {
     if (typeof window === "undefined") return;
     setChampionship(loadChampionshipProgress());
+    setGauntletBest(loadGauntletBest());
 
     try {
       const params = new URLSearchParams(window.location.search);
@@ -222,8 +241,9 @@ export default function TurnOneGame() {
     setGantryPhase("idle");
     setLightsLit(0);
     setLaunchCallout(null);
+    setGauntletNewPb(false);
 
-    const loaded = loadSession(mode);
+    const loaded = mode.kind === "gauntlet" ? createEmptySession(mode) : loadSession(mode);
     sessionRef.current = loaded;
     setSession(loaded);
     rebuildSessionVisuals(mode, loaded);
@@ -286,6 +306,7 @@ export default function TurnOneGame() {
       sim.status = "running";
       simRef.current = sim;
       recordedRunRef.current = false;
+      setGauntletNewPb(false);
       syncHudFromSim(sim);
 
       if (quality === "perfect") {
@@ -301,16 +322,15 @@ export default function TurnOneGame() {
     [clearGantryTimers, mode, syncHudFromSim]
   );
 
-  // Brisk ~0.88s 5-Red-Lights F1 Gantry Sequence
   const startGantrySequence = useCallback(() => {
-    if (sessionRef.current.completed) return;
+    if (mode.kind !== "gauntlet" && sessionRef.current.completed) return;
     if (gantryPhaseRef.current !== "idle") return;
 
     clearGantryTimers();
     jumpedEarlyRef.current = false;
     setLaunchCallout(null);
+    setCopiedCard(false);
 
-    // Prepare fresh grid view behind the gantry
     const previewSim = createSimulation(mode, "normal");
     simRef.current = previewSim;
     recordedRunRef.current = false;
@@ -321,7 +341,6 @@ export default function TurnOneGame() {
     setLightsLit(1);
     audioRef.current?.playLightBeep();
 
-    // 5 red LEDs at 130ms cadence (~650ms) + deterministic hold (160-220ms) -> LIGHTS OUT!
     for (let i = 2; i <= 5; i++) {
       const tid = window.setTimeout(() => {
         if (gantryPhaseRef.current !== "counting") return;
@@ -345,7 +364,6 @@ export default function TurnOneGame() {
       setLightsLit(0);
       lightsOutTimestampRef.current = performance.now();
 
-      // Auto-launch as NORMAL after 185ms if player doesn't tap inside the Perfect window
       const autoTid = window.setTimeout(() => {
         if (gantryPhaseRef.current === "go") {
           launchRunNow("normal");
@@ -385,6 +403,13 @@ export default function TurnOneGame() {
     (sim: SimState) => {
       if (recordedRunRef.current) return;
       recordedRunRef.current = true;
+
+      if (sim.gauntlet) {
+        const { best, isNewPb } = saveGauntletBest(sim.gauntlet, sim.time);
+        setGauntletBest(best);
+        setGauntletNewPb(isNewPb);
+        return;
+      }
 
       const cur = sessionRef.current;
       if (cur.completed) return;
@@ -464,7 +489,6 @@ export default function TurnOneGame() {
       if (k === "arrowright" || k === "d") inputRef.current.right = true;
       if (k === "arrowdown" || k === "s") inputRef.current.brake = true;
 
-      // Handle reaction tap during 5-red-lights gantry
       if (
         (gantryPhaseRef.current === "counting" || gantryPhaseRef.current === "go") &&
         (k === " " || k === "arrowup" || k === "w" || k === "enter") &&
@@ -515,6 +539,8 @@ export default function TurnOneGame() {
         const prevStatus = sim.status;
         const prevOvertakes = sim.overtakeEvents.length;
         const prevNearMisses = sim.nearMissEvents.length;
+        const prevDamages = sim.gauntlet?.damageEvents ?? 0;
+        const prevRepairs = sim.gauntlet?.repairEvents ?? 0;
 
         if (sim.status === "running" || sim.hitStopTimer > 0) {
           stepSimulation(sim, inputRef.current);
@@ -528,6 +554,16 @@ export default function TurnOneGame() {
         if (sim.nearMissEvents.length > prevNearMisses) {
           const latest = sim.nearMissEvents[sim.nearMissEvents.length - 1];
           audioRef.current?.playNearMiss(latest.streak);
+        }
+
+        if (sim.gauntlet && sim.gauntlet.damageEvents > prevDamages && sim.status === "running") {
+          audioRef.current?.playCrash();
+          syncHudFromSim(sim);
+        }
+
+        if (sim.gauntlet && sim.gauntlet.repairEvents > prevRepairs) {
+          audioRef.current?.playRepairChime();
+          syncHudFromSim(sim);
         }
 
         if (prevStatus === "running" && sim.status === "crashed") {
@@ -591,6 +627,11 @@ export default function TurnOneGame() {
 
   const shareText = useMemo(() => formatShareCard(mode, session), [mode, session]);
 
+  const gauntletShareText = useMemo(() => {
+    if (!hud.gauntlet) return "";
+    return formatGauntletShareCard(hud.gauntlet, hud.time);
+  }, [hud.gauntlet, hud.time]);
+
   const bestShareableAttempt = useMemo(() => {
     const winAtt = session.attempts.find((a) => a.won && a.rleInputs);
     if (winAtt) return winAtt;
@@ -600,7 +641,7 @@ export default function TurnOneGame() {
   }, [session.attempts]);
 
   const challengeUrl = useMemo(() => {
-    if (!bestShareableAttempt?.rleInputs) return "";
+    if (mode.kind === "gauntlet" || !bestShareableAttempt?.rleInputs) return "";
     const inputs = decodeInputStream(bestShareableAttempt.rleInputs);
     if (!inputs || inputs.length === 0) return "";
     const encoded = encodeGhostChallenge(
@@ -615,14 +656,15 @@ export default function TurnOneGame() {
   }, [bestShareableAttempt, mode]);
 
   const copyShareCard = useCallback(async () => {
+    const text = isGauntlet ? gauntletShareText : shareText;
     try {
-      await navigator.clipboard.writeText(shareText);
+      await navigator.clipboard.writeText(text);
       setCopiedCard(true);
       setTimeout(() => setCopiedCard(false), 2000);
     } catch {
       setCopiedCard(false);
     }
-  }, [shareText]);
+  }, [gauntletShareText, isGauntlet, shareText]);
 
   const copyChallengeLink = useCallback(async () => {
     if (!challengeUrl) return;
@@ -641,7 +683,7 @@ export default function TurnOneGame() {
   );
 
   const earnedMedals = useMemo(() => {
-    if (!winningAttempt) return null;
+    if (!winningAttempt || mode.kind === "gauntlet") return null;
     return evaluateMedals(
       mode.trackId,
       winningAttempt.attemptNumber,
@@ -649,121 +691,182 @@ export default function TurnOneGame() {
       winningAttempt.nearMissCount ?? 0,
       true
     );
-  }, [mode.trackId, winningAttempt]);
+  }, [mode.kind, mode.trackId, winningAttempt]);
 
   const nextAttemptNumber = Math.min(MAX_ATTEMPTS, session.attempts.length + 1);
-  const isDriving = hud.status === "running";
+  // Contextual Focus: strip ALL non-essential chrome while actively driving!
+  const isDriving = hud.status === "running" && gantryPhase === "idle";
   const speedBarsLit = Math.min(10, Math.max(1, Math.round(((hud.speedKmh - 80) / 210) * 10)));
   const formattedPos = `P${String(hud.position).padStart(2, "0")}`;
 
   return (
     <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
-      {/* Razor-Thin Hardware Pit-Wall Telemetry Strip */}
-      <header className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0E1116]/95 px-3 py-2 backdrop-blur-md sm:px-5">
-        <div className="flex items-center gap-3 font-mono tabular-nums sm:gap-5">
-          <div className="flex items-center gap-2">
+      {/* Contextual-Focus Top Telemetry Strip (melts away completely while driving!) */}
+      <header
+        data-testid="top-hud"
+        className={`absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-all duration-200 sm:px-5 ${
+          isDriving
+            ? "border-b border-transparent bg-transparent backdrop-blur-none"
+            : "border-b border-white/[0.08] bg-[#0E1116]/95 backdrop-blur-md"
+        }`}
+      >
+        {/* Left: High-signal driving readouts */}
+        <div className="flex items-center gap-3 font-mono tabular-nums sm:gap-4">
+          {/* Brand wordmark (fades out while driving) */}
+          <div
+            data-testid="hud-brand"
+            className={`flex items-center gap-2 transition-opacity duration-200 ${
+              isDriving ? "pointer-events-none hidden opacity-0 sm:flex sm:opacity-0" : "opacity-100"
+            }`}
+          >
             <span className="h-2 w-2 rounded-full bg-[#FF5500] shadow-[0_0_8px_rgba(255,85,0,0.85)]" />
             <h1 className="text-xs font-bold tracking-[0.2em] text-[#E8EBF0]">TURN ONE</h1>
+            <div className="ml-1 h-4 w-px bg-white/10" />
           </div>
 
-          <div className="h-4 w-px bg-white/10" />
-
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-[10px] tracking-widest text-slate-500">POS</span>
-            <span
-              data-testid="hud-position"
-              className={`text-sm font-bold tracking-wider ${
-                hud.position === 1 ? "text-emerald-400" : "text-white"
-              }`}
-            >
-              {formattedPos}
-            </span>
-          </div>
-
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-[10px] tracking-widest text-slate-500">T+</span>
-            <span data-testid="hud-time" className="text-sm font-semibold text-slate-200">
-              {hud.time.toFixed(2)}s
-            </span>
-          </div>
-
-          <div className="hidden items-center gap-2 md:flex">
-            <div className="flex items-center gap-[2px]" aria-label="Speed LED meter">
-              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
-                const lit = idx < speedBarsLit;
-                const ledCol = !lit
-                  ? "bg-white/[0.08]"
-                  : idx >= 8
-                  ? "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.7)]"
-                  : idx >= 5
-                  ? "bg-[#FFB020]"
-                  : "bg-[#E8EBF0]";
-                return <span key={idx} className={`h-3 w-1 rounded-[1px] ${ledCol}`} />;
-              })}
-            </div>
-            <span
-              data-testid="hud-speed"
-              className={`w-14 text-right text-xs font-semibold ${
-                hud.boostActive ? "text-yellow-300" : "text-slate-300"
-              }`}
-            >
-              {hud.speedKmh} <span className="text-[10px] text-slate-500">KPH</span>
-            </span>
-          </div>
-
-          {hud.nearMissCount > 0 && (
-            <span
-              data-testid="hud-nearmiss"
-              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${
-                hud.boostActive
-                  ? "border-yellow-300/60 bg-yellow-400/20 text-yellow-300"
-                  : "border-amber-500/30 bg-amber-500/10 text-amber-300"
-              }`}
-            >
-              ⚡ {hud.nearMissCount}
-            </span>
-          )}
-
-          {challengerGhost && (
-            <span
-              data-testid="challenger-badge"
-              className="inline-flex items-center gap-1.5 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-cyan-300"
-            >
-              <span>vs. {(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost</span>
-              <button
-                type="button"
-                aria-label="Clear challenger ghost"
-                onClick={clearChallenger}
-                className="text-cyan-200 hover:text-white"
+          {isGauntlet && hud.gauntlet ? (
+            /* Ultra-minimal Gauntlet Driving HUD: 3 Chassis LEDs + Sector + Score + Combo */
+            <div className="flex items-center gap-3">
+              {/* 3 Glowing Chassis Life LEDs */}
+              <div
+                data-testid="gauntlet-lives"
+                className="flex items-center gap-1.5"
+                aria-label="Chassis lives"
               >
-                ×
-              </button>
-            </span>
+                {[1, 2, 3].map((lifeIdx) => {
+                  const alive = lifeIdx <= hud.gauntlet!.lives;
+                  return (
+                    <span
+                      key={lifeIdx}
+                      className={`h-2.5 w-2.5 rounded-full transition-all ${
+                        alive
+                          ? hud.gauntlet!.lives === 1
+                            ? "bg-[#FFB020] shadow-[0_0_8px_rgba(255,176,32,0.9)]"
+                            : "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                          : "border border-[#FF3B30]/50 bg-[#FF3B30]/15"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+
+              <span
+                data-testid="gauntlet-sector"
+                className="text-xs font-bold tracking-wider text-[#FFB020]"
+              >
+                S{hud.gauntlet.sector}
+              </span>
+
+              <span
+                data-testid="gauntlet-score"
+                className="text-sm font-bold text-white"
+              >
+                {hud.gauntlet.score.toLocaleString("en-US")}
+              </span>
+
+              {hud.gauntlet.combo > 1 && (
+                <span
+                  data-testid="gauntlet-combo"
+                  className="rounded border border-yellow-300/50 bg-yellow-400/15 px-1.5 py-0.5 text-[11px] font-bold text-yellow-300"
+                >
+                  ×{hud.gauntlet.combo}
+                </span>
+              )}
+            </div>
+          ) : (
+            /* Ultra-minimal Daily / Tour Driving HUD: POS + T+ timer */
+            <div className="flex items-center gap-3 sm:gap-4">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[10px] tracking-widest text-slate-500">POS</span>
+                <span
+                  data-testid="hud-position"
+                  className={`text-sm font-bold tracking-wider ${
+                    hud.position === 1 ? "text-emerald-400" : "text-white"
+                  }`}
+                >
+                  {formattedPos}
+                </span>
+              </div>
+
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[10px] tracking-widest text-slate-500">T+</span>
+                <span data-testid="hud-time" className="text-sm font-semibold text-slate-200">
+                  {hud.time.toFixed(2)}s
+                </span>
+              </div>
+
+              {/* Speed LED Bar (fades out while driving so 100% focus stays on headlights) */}
+              <div
+                className={`hidden items-center gap-2 transition-opacity duration-200 md:flex ${
+                  isDriving ? "pointer-events-none opacity-0" : "opacity-100"
+                }`}
+              >
+                <div className="flex items-center gap-[2px]" aria-label="Speed LED meter">
+                  {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
+                    const lit = idx < speedBarsLit;
+                    const ledCol = !lit
+                      ? "bg-white/[0.08]"
+                      : idx >= 8
+                      ? "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.7)]"
+                      : idx >= 5
+                      ? "bg-[#FFB020]"
+                      : "bg-[#E8EBF0]";
+                    return <span key={idx} className={`h-3 w-1 rounded-[1px] ${ledCol}`} />;
+                  })}
+                </div>
+                <span data-testid="hud-speed" className="w-14 text-right text-xs font-semibold text-slate-300">
+                  {hud.speedKmh} <span className="text-[10px] text-slate-500">KPH</span>
+                </span>
+              </div>
+
+              {challengerGhost && (
+                <span
+                  data-testid="challenger-badge"
+                  className="inline-flex items-center gap-1.5 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-cyan-300"
+                >
+                  <span>vs. {(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost</span>
+                  {!isDriving && (
+                    <button
+                      type="button"
+                      aria-label="Clear challenger ghost"
+                      onClick={clearChallenger}
+                      className="text-cyan-200 hover:text-white"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Right: 6-LED Attempt Strip + Compact Hardware Controls */}
+        {/* Right: Non-essential controls — fade out completely (opacity-0 pointer-events-none) while driving! */}
         <div
-          className={`flex items-center gap-3 transition-opacity duration-300 ${
-            isDriving ? "opacity-45 hover:opacity-100" : "opacity-100"
+          data-testid="hud-controls"
+          className={`flex items-center gap-3 transition-opacity duration-200 ${
+            isDriving ? "pointer-events-none opacity-0" : "opacity-100"
           }`}
         >
-          <div className="flex items-center gap-1.5" aria-label="Attempts">
-            {[1, 2, 3, 4, 5, 6].map((n) => {
-              const rec = session.attempts[n - 1];
-              const isCurrent = n === nextAttemptNumber && !session.completed;
-              const style = rec
-                ? rec.won
-                  ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-                  : "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.6)]"
-                : isCurrent
-                ? "led-active bg-[#FFB020]"
-                : "bg-white/[0.12]";
-              return <span key={n} className={`h-2 w-2 rounded-full ${style}`} />;
-            })}
-          </div>
-
-          <div className="hidden h-4 w-px bg-white/10 sm:block" />
+          {!isGauntlet && (
+            <>
+              <div className="flex items-center gap-1.5" aria-label="Attempts">
+                {[1, 2, 3, 4, 5, 6].map((n) => {
+                  const rec = session.attempts[n - 1];
+                  const isCurrent = n === nextAttemptNumber && !session.completed;
+                  const style = rec
+                    ? rec.won
+                      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                      : "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.6)]"
+                    : isCurrent
+                    ? "led-active bg-[#FFB020]"
+                    : "bg-white/[0.12]";
+                  return <span key={n} className={`h-2 w-2 rounded-full ${style}`} />;
+                })}
+              </div>
+              <div className="hidden h-4 w-px bg-white/10 sm:block" />
+            </>
+          )}
 
           <nav aria-label="Track modes" className="flex items-center gap-1 font-mono">
             <button
@@ -793,21 +896,36 @@ export default function TurnOneGame() {
 
             <button
               type="button"
-              data-testid="ghosts-toggle-btn"
-              onClick={() => setShowGhosts((g) => !g)}
-              className={`ml-1 inline-flex items-center gap-1.5 whitespace-nowrap rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
-                showGhosts
-                  ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-300"
-                  : "border-white/10 bg-[#141820] text-slate-500 hover:text-slate-300"
+              data-testid="gauntlet-btn"
+              onClick={() => switchMode(getGauntletMode(`gauntlet-${Date.now()}`))}
+              className={`whitespace-nowrap rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
+                isGauntlet
+                  ? "border-emerald-400 bg-emerald-400 text-[#0B0D10]"
+                  : "border-white/10 bg-[#141820] text-slate-300 hover:border-emerald-400/50 hover:text-emerald-300"
               }`}
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  showGhosts ? "bg-emerald-400" : "bg-slate-600"
-                }`}
-              />
-              GHOSTS: {showGhosts ? "ON" : "OFF"}
+              GAUNTLET
             </button>
+
+            {!isGauntlet && (
+              <button
+                type="button"
+                data-testid="ghosts-toggle-btn"
+                onClick={() => setShowGhosts((g) => !g)}
+                className={`ml-1 inline-flex items-center gap-1.5 whitespace-nowrap rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
+                  showGhosts
+                    ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-300"
+                    : "border-white/10 bg-[#141820] text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    showGhosts ? "bg-emerald-400" : "bg-slate-600"
+                  }`}
+                />
+                GHOSTS: {showGhosts ? "ON" : "OFF"}
+              </button>
+            )}
 
             <button
               type="button"
@@ -825,7 +943,7 @@ export default function TurnOneGame() {
         </div>
       </header>
 
-      {/* Main Night Circuit Canvas Viewport */}
+      {/* Main Full-Bleed Night Circuit Canvas Viewport */}
       <div className="relative flex-1 overflow-hidden">
         <canvas
           ref={canvasRef}
@@ -833,17 +951,9 @@ export default function TurnOneGame() {
           className="block h-full w-full touch-none"
         />
 
-        {/* Subtle Sector Progress Rail */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px] bg-white/[0.05]">
-          <div
-            className="h-full bg-[#FFB020] shadow-[0_0_8px_rgba(255,176,32,0.8)] transition-[width] duration-75"
-            style={{ width: `${Math.round(hud.progress * 100)}%` }}
-          />
-        </div>
-
         {/* Launch Quality Micro-Callout */}
         {launchCallout && (
-          <div className="pointer-events-none absolute inset-x-0 top-6 z-20 flex justify-center">
+          <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center">
             <span
               data-testid="launch-callout"
               className={`rounded border px-3 py-1 font-mono text-xs font-bold tracking-[0.18em] shadow-lg backdrop-blur ${
@@ -862,7 +972,7 @@ export default function TurnOneGame() {
           <div
             data-testid="f1-gantry"
             onPointerDown={handleLaunchReaction}
-            className="absolute inset-x-0 top-10 z-30 flex flex-col items-center px-4"
+            className="absolute inset-x-0 top-16 z-30 flex flex-col items-center px-4"
           >
             <div className="rounded-lg border border-white/15 bg-[#0E1116]/95 px-6 py-4 shadow-[0_24px_80px_rgba(0,0,0,0.9)] backdrop-blur-md">
               <div className="flex items-center gap-3">
@@ -895,31 +1005,22 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {/* Telemetry Legend */}
-        {session.unlockedChalkS > 0 && hud.status === "running" && (
-          <div className="pointer-events-none absolute top-3 left-3 hidden rounded border border-white/[0.08] bg-[#0E1116]/85 px-2.5 py-1.5 font-mono text-[10px] tracking-wider text-slate-300 backdrop-blur sm:block">
-            <div className="mb-1 text-[9px] uppercase tracking-[0.18em] text-[#FFB020]">
-              TELEMETRY · {Math.round(Math.min(track.finishS, session.unlockedChalkS))}M UNLOCKED
-            </div>
-            <div className="flex items-center gap-2.5 text-slate-400">
-              <span><span className="text-[#ff4d5a]">■</span> BRAKE</span>
-              <span><span className="text-[#ffb020]">■</span> DIVE</span>
-              <span><span className="text-[#ff9f1c]">■</span> WEAVE</span>
-              <span><span className="text-[#ff6b35]">■</span> SPIN</span>
-            </div>
-          </div>
-        )}
-
-        {/* Launch Card */}
-        {hud.status === "ready" && gantryPhase === "idle" && !session.completed && (
+        {/* Launch Card (Daily / Tour / Gauntlet) */}
+        {hud.status === "ready" && gantryPhase === "idle" && (isGauntlet || !session.completed) && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0D10]/50 p-4 backdrop-blur-[1.5px]">
             <div className="w-full max-w-md rounded-lg border border-white/[0.12] bg-[#0E1116]/95 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
-                <span className="text-[#FFB020]">
-                  RUN 0{nextAttemptNumber} / 0{MAX_ATTEMPTS} · {track.countryCode}
+                <span className={isGauntlet ? "text-emerald-400" : "text-[#FFB020]"}>
+                  {isGauntlet
+                    ? "ENDLESS SURVIVAL · 3 CHASSIS LIVES"
+                    : `RUN 0${nextAttemptNumber} / 0${MAX_ATTEMPTS} · ${track.countryCode}`}
                 </span>
                 <span className="text-slate-400">
-                  {challengerGhost
+                  {isGauntlet
+                    ? gauntletBest.bestScore > 0
+                      ? `PB ${gauntletBest.bestScore.toLocaleString("en-US")}`
+                      : "12 SECTORS LOOP"
+                    : challengerGhost
                     ? `VS ${(challengerGhost.finishTime ?? 0).toFixed(2)}S GHOST`
                     : session.unlockedChalkS > 0
                     ? "TELEMETRY ACTIVE"
@@ -927,43 +1028,56 @@ export default function TurnOneGame() {
                 </span>
               </div>
 
-              <h2 className="mt-4 text-2xl font-bold tracking-tight text-white">{track.name}</h2>
-              <p className="mt-1 text-sm text-slate-400">{track.subtitle}</p>
+              <h2 className="mt-4 text-2xl font-bold tracking-tight text-white">
+                {isGauntlet ? "Endless Night Gauntlet" : track.name}
+              </h2>
+              <p className="mt-1 text-sm text-slate-400">
+                {isGauntlet
+                  ? "Chain all 12 night circuits non-stop at escalating pace. Clear 3 clean sectors to repair +1 chassis life."
+                  : track.subtitle}
+              </p>
 
-              {/* Track Condition Pills */}
-              <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] tracking-wider">
-                <span className="rounded border border-white/10 bg-[#141820] px-2 py-0.5 text-slate-300">
-                  PAR {(track.parTimeMs / 1000).toFixed(2)}S
-                </span>
-                {track.isWet && (
-                  <span className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-sky-300">
-                    WET NIGHT
+              {!isGauntlet && (
+                <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] tracking-wider">
+                  <span className="rounded border border-white/10 bg-[#141820] px-2 py-0.5 text-slate-300">
+                    PAR {(track.parTimeMs / 1000).toFixed(2)}S
                   </span>
-                )}
-                {track.streetWalls && (
-                  <span className="rounded border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-rose-300">
-                    STREET WALLS
-                  </span>
-                )}
-                {track.oilPatch && (
-                  <span className="rounded border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-violet-300">
-                    OIL PATCH
-                  </span>
-                )}
-                {track.hasChainReaction && (
-                  <span className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-amber-300">
-                    CHAIN INCIDENT
-                  </span>
-                )}
-              </div>
+                  {track.isWet && (
+                    <span className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-sky-300">
+                      WET NIGHT
+                    </span>
+                  )}
+                  {track.streetWalls && (
+                    <span className="rounded border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-rose-300">
+                      STREET WALLS
+                    </span>
+                  )}
+                  {track.oilPatch && (
+                    <span className="rounded border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-violet-300">
+                      OIL PATCH
+                    </span>
+                  )}
+                  {track.hasChainReaction && (
+                    <span className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-amber-300">
+                      CHAIN INCIDENT
+                    </span>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"
                 data-testid="launch-btn"
                 onClick={startGantrySequence}
-                className="mt-5 w-full rounded bg-[#FF5500] px-5 py-3 font-mono text-xs font-bold tracking-[0.18em] text-[#0B0D10] shadow-[0_0_24px_rgba(255,85,0,0.3)] transition hover:bg-[#ff6a1f] active:scale-[0.99]"
+                className={`mt-5 w-full rounded px-5 py-3 font-mono text-xs font-bold tracking-[0.18em] text-[#0B0D10] transition active:scale-[0.99] ${
+                  isGauntlet
+                    ? "bg-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.3)] hover:bg-emerald-300"
+                    : "bg-[#FF5500] shadow-[0_0_24px_rgba(255,85,0,0.3)] hover:bg-[#ff6a1f]"
+                }`}
               >
-                LIGHTS OUT · RUN 0{nextAttemptNumber} (SPACE)
+                {isGauntlet
+                  ? "START GAUNTLET · SPACE"
+                  : `LIGHTS OUT · RUN 0${nextAttemptNumber} (SPACE)`}
               </button>
 
               <div className="mt-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-slate-500">
@@ -974,8 +1088,8 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {/* Forensic Incident Alert Strip */}
-        {hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
+        {/* Forensic Incident Alert Strip (Daily / Tour) */}
+        {!isGauntlet && hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
           <div className="absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 sm:bottom-8">
             <div
               data-testid="forensic-banner"
@@ -1007,8 +1121,91 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {/* Precision Pit-Wall Timing Sheet (Win / Share Modal) */}
-        {session.completed && (
+        {/* Gauntlet Telemetry Summary Modal (at 0 lives) */}
+        {isGauntlet && hud.status === "crashed" && hud.gauntlet && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/80 p-4 backdrop-blur-sm">
+            <div
+              data-testid="gauntlet-summary-modal"
+              className="w-full max-w-md rounded-lg border border-white/[0.14] bg-[#0E1116] p-6 shadow-[0_28px_90px_rgba(0,0,0,0.9)]"
+            >
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
+                <span className="text-[#FF3B30]">CHASSIS DESTROYED · 0/3 LIVES</span>
+                <span className="text-slate-500">GAUNTLET TELEMETRY</span>
+              </div>
+
+              <div className="mt-3 flex items-baseline justify-between gap-2">
+                <div>
+                  <p className="font-mono text-[10px] tracking-widest text-slate-400">TOTAL SCORE</p>
+                  <h2 className="font-mono text-3xl font-bold tabular-nums text-white">
+                    {hud.gauntlet.score.toLocaleString("en-US")}
+                  </h2>
+                </div>
+                {gauntletNewPb ? (
+                  <span className="rounded border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 font-mono text-[10px] font-bold tracking-widest text-emerald-300">
+                    NEW PB!
+                  </span>
+                ) : (
+                  <span className="font-mono text-xs text-slate-400">
+                    PB {gauntletBest.bestScore.toLocaleString("en-US")}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2 font-mono text-xs">
+                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
+                  <div className="text-[10px] text-slate-500">SECTORS CLEARED</div>
+                  <div className="mt-0.5 font-bold text-[#FFB020]">
+                    {hud.gauntlet.sectorsCleared}{" "}
+                    <span className="text-[10px] font-normal text-slate-400">
+                      ({hud.gauntlet.furthestCircuitName})
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
+                  <div className="text-[10px] text-slate-500">SURVIVAL TIME</div>
+                  <div className="mt-0.5 font-bold text-white">{hud.time.toFixed(1)}s</div>
+                </div>
+                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
+                  <div className="text-[10px] text-slate-500">OVERTAKES</div>
+                  <div className="mt-0.5 font-bold text-white">{hud.gauntlet.totalOvertakes}</div>
+                </div>
+                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
+                  <div className="text-[10px] text-slate-500">MAX STREAK</div>
+                  <div className="mt-0.5 font-bold text-yellow-300">×{hud.gauntlet.maxCombo}</div>
+                </div>
+              </div>
+
+              <pre
+                data-testid="gauntlet-card-preview"
+                className="mt-4 overflow-x-auto rounded border border-white/[0.08] bg-[#080A0D] p-3 font-mono text-[11px] leading-relaxed text-slate-200"
+              >
+                {gauntletShareText}
+              </pre>
+
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  data-testid="copy-gauntlet-btn"
+                  onClick={copyShareCard}
+                  className="flex-1 rounded bg-[#FF5500] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
+                >
+                  {copiedCard ? "COPIED CARD" : "COPY GAUNTLET CARD"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="drive-again-btn"
+                  onClick={startGantrySequence}
+                  className="flex-1 rounded border border-emerald-400/50 bg-emerald-500/15 px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-emerald-300 transition hover:bg-emerald-500/25"
+                >
+                  DRIVE AGAIN (SPACE)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Daily / Tour Timing Sheet Modal */}
+        {!isGauntlet && session.completed && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/75 p-4 backdrop-blur-sm">
             <div
               data-testid="summary-modal"
@@ -1074,7 +1271,6 @@ export default function TurnOneGame() {
                 {shareText}
               </pre>
 
-              {/* Prominent Swarm Replay + 8s Clip Export Button */}
               {session.attempts.some((a) => a.rleInputs) && (
                 <button
                   type="button"

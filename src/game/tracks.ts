@@ -428,3 +428,11 @@ export function getPracticeMode(trackId: TrackId | string): GameMode {
     seed: `practice-${normalized}-v1`,
   };
 }
+
+export function getGauntletMode(seed: string = "gauntlet-v1"): GameMode {
+  return {
+    kind: "gauntlet",
+    trackId: "monza-t1",
+    seed,
+  };
+}

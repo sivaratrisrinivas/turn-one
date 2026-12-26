@@ -2,6 +2,8 @@ import type {
   AttemptRecord,
   ChampionshipProgress,
   GameMode,
+  GauntletBest,
+  GauntletState,
   MedalProgress,
   SessionState,
   TrackId,
@@ -9,7 +11,9 @@ import type {
 import { CHAMPIONSHIP_TRACK_IDS, getTrack } from "./tracks.ts";
 
 export function getModeKey(mode: GameMode): string {
-  return mode.kind === "daily" ? `daily:${mode.dateStr}` : `practice:${mode.trackId}`;
+  if (mode.kind === "daily") return `daily:${mode.dateStr}`;
+  if (mode.kind === "gauntlet") return `gauntlet:${mode.seed}`;
+  return `practice:${mode.trackId}`;
 }
 
 export function createEmptySession(mode: GameMode): SessionState {
@@ -206,4 +210,64 @@ export function recordChampionshipWin(
     }
   }
   return prog;
+}
+
+const GAUNTLET_PB_STORAGE_ID = "turn-one-gauntlet-pb-v1";
+
+export function formatGauntletShareCard(g: GauntletState, survivalTime: number): string {
+  const scoreStr = g.score.toLocaleString("en-US");
+  return [
+    "TURN ONE · NIGHT GAUNTLET ⚡",
+    `Sectors: ${g.sectorsCleared} (${g.furthestCircuitName}) · Score: ${scoreStr}`,
+    `Overtakes: ${g.totalOvertakes} · Max Streak: ×${g.maxCombo} · Time: ${survivalTime.toFixed(1)}s`,
+  ].join("\n");
+}
+
+export function loadGauntletBest(): GauntletBest {
+  const empty: GauntletBest = {
+    bestScore: 0,
+    bestSectors: 0,
+    bestCircuitName: "Monza Bottleneck",
+    bestTime: 0,
+  };
+  if (typeof window === "undefined") return empty;
+  try {
+    const raw = window.localStorage.getItem(GAUNTLET_PB_STORAGE_ID);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<GauntletBest>;
+    return {
+      bestScore: typeof parsed.bestScore === "number" ? parsed.bestScore : 0,
+      bestSectors: typeof parsed.bestSectors === "number" ? parsed.bestSectors : 0,
+      bestCircuitName:
+        typeof parsed.bestCircuitName === "string"
+          ? parsed.bestCircuitName
+          : "Monza Bottleneck",
+      bestTime: typeof parsed.bestTime === "number" ? parsed.bestTime : 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function saveGauntletBest(
+  g: GauntletState,
+  survivalTime: number
+): { best: GauntletBest; isNewPb: boolean } {
+  const cur = loadGauntletBest();
+  const isNewPb = g.score > cur.bestScore;
+  const next: GauntletBest = {
+    bestScore: Math.max(cur.bestScore, g.score),
+    bestSectors: Math.max(cur.bestSectors, g.sectorsCleared),
+    bestCircuitName:
+      g.sectorsCleared >= cur.bestSectors ? g.furthestCircuitName : cur.bestCircuitName,
+    bestTime: Math.max(cur.bestTime, survivalTime),
+  };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(GAUNTLET_PB_STORAGE_ID, JSON.stringify(next));
+    } catch {
+      // ignore quota
+    }
+  }
+  return { best: next, isNewPb };
 }
