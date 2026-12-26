@@ -51,8 +51,8 @@ export interface AiCarSpec {
   baseSpeed: number;
   d0: number;
   dTarget: number;
-  eventS: number; // longitudinal s where signature maneuver happens
-  eventDuration: number; // seconds
+  eventS: number;
+  eventDuration: number;
   spinDir: -1 | 1;
 }
 
@@ -82,6 +82,15 @@ export interface ChalkArrow {
   label: string;
 }
 
+export interface NearMissEvent {
+  tick: number;
+  carId: number;
+  streak: number;
+  shaveMeters: number;
+  x: number;
+  y: number;
+}
+
 export interface PlayerState {
   s: number;
   d: number;
@@ -93,6 +102,7 @@ export interface PlayerState {
   isBraking: boolean;
   steerBufferDir: -1 | 0 | 1;
   steerBufferTimer: number;
+  boostTimer: number;
 }
 
 export interface CameraState {
@@ -114,6 +124,7 @@ export interface CrashInfo {
   culpritArchetype: Archetype | "barrier" | "pace";
   x: number;
   y: number;
+  heading: number;
 }
 
 export interface SimState {
@@ -130,10 +141,42 @@ export interface SimState {
   position: number; // 1..16
   lastPosition: number;
   overtakeEvents: { tick: number; newPosition: number }[];
+  nearMissCarIds: number[];
+  nearMissCount: number;
+  closestShaveMeters: number | null;
+  closestShaveCarId: number | null;
+  nearMissEvents: NearMissEvent[];
   camera: CameraState;
   crash: CrashInfo | null;
   pathHistory: { x: number; y: number; s: number }[];
+  recentTrail: { x: number; y: number; heading: number }[];
+  recordedInputs: number[];
   safeControlWaypoints: { s: number; d: number; targetV: number }[];
+}
+
+export interface CrashScar {
+  attemptNumber: number;
+  x: number;
+  y: number;
+  heading: number;
+  skidTrail: { x: number; y: number; heading: number }[];
+}
+
+export interface GhostFrame {
+  x: number;
+  y: number;
+  heading: number;
+  s: number;
+  isBraking: boolean;
+  boostActive: boolean;
+}
+
+export interface GhostReplay {
+  label: string;
+  kind: "attempt" | "challenger";
+  attemptNumber?: number;
+  finishTime?: number;
+  frames: GhostFrame[];
 }
 
 export interface AttemptRecord {
@@ -144,6 +187,12 @@ export interface AttemptRecord {
   maxS: number;
   segmentsReached: number; // 0..6
   crashMessage: string | null;
+  // v2 optional fields (backwards-compatible with v1 localStorage)
+  rleInputs?: string;
+  crashScar?: CrashScar | null;
+  nearMissCount?: number;
+  closestShaveMeters?: number | null;
+  closestShaveCarId?: number | null;
 }
 
 export interface SessionState {

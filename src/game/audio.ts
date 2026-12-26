@@ -158,6 +158,41 @@ export class TurnOneAudio {
     osc.stop(now + 0.17);
   }
 
+
+  public playNearMiss(streak: number): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    // Rising-pitch semitone chime for consecutive near-miss streaks
+    const semitones = Math.min(18, Math.max(0, streak - 1));
+    const baseFreq = 523.25 * Math.pow(2, semitones / 12); // C5 rising 1 semitone per graze
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(baseFreq, now);
+    osc1.frequency.exponentialRampToValueAtTime(baseFreq * 1.12, now + 0.09);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = "triangle";
+    osc2.frequency.setValueAtTime(baseFreq * 1.5, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+
+    osc1.connect(gain);
+    osc2.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.19);
+    osc2.stop(now + 0.19);
+  }
+
   public playCrash(): void {
     if (this.muted) return;
     const ctx = this.ensureContext();

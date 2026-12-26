@@ -5,20 +5,25 @@ import type {
   ChalkArrow,
   CrashInfo,
   GameMode,
+  GhostFrame,
   InputState,
   SimState,
   TrackDef,
 } from "./types.ts";
 import { createPrng, randRange } from "./prng.ts";
 import { getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
+import { packInput, unpackInput } from "./ghostCodec.ts";
 
 export const DT = 1 / 60;
 export const HIT_STOP_SECONDS = 0.18;
 export const TURN_GRACE_SECONDS = 0.12;
+export const NEAR_MISS_BOOST_SECONDS = 0.35;
+export const NEAR_MISS_BAND_METERS = 1.15;
 export const MAX_ATTEMPTS = 6;
 
 const PLAYER_START_V = 50; // m/s (~180 km/h rolling Turn-1 launch)
 const PLAYER_MAX_V = 73; // m/s (~263 km/h)
+const PLAYER_BOOST_BONUS_V = 7.5; // m/s (~+27 km/h brief slipstream kick)
 const PLAYER_MIN_V = 25; // m/s (~90 km/h)
 const CAR_HALF_LENGTH = 2.05;
 const CAR_HALF_WIDTH = 0.96;
@@ -47,7 +52,6 @@ interface SafeProfile {
 }
 
 function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
-  // Generate a smooth, fun, weaving racing line from s=0 to finishS
   const d1 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.8, 4.8);
   const d2 = -Math.sign(d1) * randRange(rng, 2.5, 4.5);
   const d3 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.2, 4.0);
@@ -62,7 +66,6 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
     { s: track.finishS + 30, d: d4 * 0.5, targetV: 71 },
   ];
 
-  // Clamp all waypoints safely inside track limits
   for (const wp of waypoints) {
     const hw = sampleTrack(track, wp.s).halfWidth;
     wp.d = clamp(wp.d, -(hw - 3.0), hw - 3.0);
@@ -85,7 +88,6 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
     return { d: last.d, targetV: last.targetV };
   }
 
-  // Pre-integrate reference timeline (s(t), d(t), v(t)) at 60Hz for AI clearance checks
   const timeline: { s: number; d: number; v: number }[] = [];
   let s = 0;
   let v = PLAYER_START_V;
@@ -130,7 +132,6 @@ function buildAiSpecs(
     "clean-leader",
   ];
 
-  // Deterministic Fisher-Yates shuffle
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     const tmp = pool[i];
@@ -144,15 +145,12 @@ function buildAiSpecs(
     const archetype: Archetype = id === 1 ? "clean-leader" : pool[id - 2];
     const palette = ARCHETYPE_PALETTE[archetype];
 
-    // Stagger grid from #15 (closest, s0 ~ 28m) to #1 (leader, s0 ~ 182m)
-    const rankFromBack = 16 - id; // 1 for #15, 15 for #1
+    const rankFromBack = 16 - id;
     const s0 = 17 + rankFromBack * 11.0 + randRange(rng, -1.0, 1.0);
 
-    // Base speed calibrated so #1 finishes at ~8.15s and #2..#15 finish progressively later (8.4s..10.6s)
     const targetFinishT = id === 1 ? 8.15 : 8.35 + (id - 1) * 0.16 + randRange(rng, -0.05, 0.05);
     const baseSpeed = (track.finishS - s0) / targetFinishT;
 
-    // Find exact pass time against the reference safe timeline
     let bestT = 1.0;
     let bestDs = Infinity;
     for (let tick = 10; tick <= 560; tick += 2) {
@@ -169,7 +167,6 @@ function buildAiSpecs(
     const passRef = safe.evalAtTime(bestT);
     const passHw = sampleTrack(track, passRef.s).halfWidth;
 
-    // Choose the roomier side opposite the safe corridor
     const roomRight = passHw - 1.5 - passRef.d;
     const roomLeft = passRef.d - (-(passHw - 1.5));
     let targetSide: -1 | 1;
@@ -188,10 +185,8 @@ function buildAiSpecs(
       passHw - 1.5
     );
 
-    // Author signature archetype movement while keeping the pass window clean
     let d0 = dTarget;
     if (archetype === "inside-divebomber") {
-      // Starts further outside on the same side or slightly wider, lunges sharply into dTarget right before pass
       d0 = clamp(dTarget + targetSide * randRange(rng, 2.2, 3.6), -(passHw - 1.5), passHw - 1.5);
       if (Math.abs(d0 - dTarget) < 1.8) {
         d0 = clamp(dTarget - targetSide * 2.2, -(passHw - 1.5), passHw - 1.5);
@@ -204,12 +199,10 @@ function buildAiSpecs(
       d0 = clamp(dTarget + randRange(rng, -0.7, 0.7), -(passHw - 1.5), passHw - 1.5);
     }
 
-    // Ensure #14/#15 don't spawn directly in front of player at t=0
     if (id >= 14 && Math.abs(d0) < 2.6) {
       d0 = targetSide * 3.6;
     }
 
-    // Time the maneuver so it completes just before or during the pass window
     const eventDuration = archetype === "spinout-hazard" ? 1.35 : 0.95;
     const eventS = clamp(passRef.s - baseSpeed * 0.75, 22, track.finishS - 35);
     const spinDir: -1 | 1 = targetSide;
@@ -228,7 +221,6 @@ function buildAiSpecs(
       spinDir,
     };
 
-    // Exact corridor clearance audit over the entire timeline
     for (let iter = 0; iter < 5; iter++) {
       let worstOverlap = 0;
       let pushSign = targetSide;
@@ -265,7 +257,6 @@ export function evaluateAiCar(
   spec: AiCarSpec,
   t: number
 ): AiCarState {
-  // Integrate smooth deterministic s(t) and d(t) analytically from t
   const eventT = Math.max(0.25, (spec.eventS - spec.s0) / Math.max(18, spec.baseSpeed));
   const u = smoothstep(eventT, eventT + spec.eventDuration, t);
 
@@ -280,12 +271,10 @@ export function evaluateAiCar(
   if (spec.archetype === "early-braker") {
     const brakeWindow = smoothstep(eventT - 0.15, eventT + 0.15, t) * (1 - smoothstep(eventT + 0.85, eventT + 1.35, t));
     isBraking = brakeWindow > 0.25;
-    // Closed-form slowdown dip
     const dip = 10.5 * smoothstep(eventT, eventT + 0.8, t);
     s -= dip;
     v = Math.max(20, spec.baseSpeed - (isBraking ? 14 : 0));
   } else if (spec.archetype === "inside-divebomber") {
-    // Sharp late lunge
     const lunge = smoothstep(eventT + 0.15, eventT + 0.72, t);
     d = spec.d0 + (spec.dTarget - spec.d0) * lunge;
     if (lunge > 0.05 && lunge < 0.95) {
@@ -312,7 +301,6 @@ export function evaluateAiCar(
     s -= 12 * spinU;
     v = Math.max(16, spec.baseSpeed - (isSpinning ? 16 : 6 * spinU));
   } else if (spec.archetype === "clean-leader") {
-    // Subtle apex brake on tightest corner
     const apexBrake = smoothstep(track.brakingZoneStartS, track.brakingZoneEndS, s) * (1 - smoothstep(track.apexS, track.apexS + 45, s));
     isBraking = apexBrake > 0.4;
     if (isBraking) {
@@ -401,6 +389,7 @@ export function createSimulation(mode: GameMode): SimState {
       isBraking: false,
       steerBufferDir: 0,
       steerBufferTimer: 0,
+      boostTimer: 0,
     },
     aiSpecs,
     aiCars,
@@ -408,6 +397,11 @@ export function createSimulation(mode: GameMode): SimState {
     position: 16,
     lastPosition: 16,
     overtakeEvents: [],
+    nearMissCarIds: [],
+    nearMissCount: 0,
+    closestShaveMeters: null,
+    closestShaveCarId: null,
+    nearMissEvents: [],
     camera: {
       x: startWorld.x,
       y: startWorld.y - 16,
@@ -417,6 +411,8 @@ export function createSimulation(mode: GameMode): SimState {
     },
     crash: null,
     pathHistory: [{ x: startWorld.x, y: startWorld.y, s: 0 }],
+    recentTrail: [{ x: startWorld.x, y: startWorld.y, heading: startWorld.heading }],
+    recordedInputs: [],
     safeControlWaypoints: safe.waypoints,
   };
 }
@@ -438,7 +434,6 @@ function formatForensicCarMessage(car: AiCarState, time: number): string {
 }
 
 export function stepSimulation(state: SimState, input: InputState): void {
-  // Handle 180ms Hit-stop freeze frame on crash
   if (state.hitStopTimer > 0) {
     state.hitStopTimer = Math.max(0, state.hitStopTimer - DT);
     if (state.camera.shakeTimer > 0) {
@@ -455,6 +450,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
     return;
   }
 
+  state.recordedInputs.push(packInput(input));
   state.tick += 1;
   state.time = state.tick * DT;
 
@@ -476,27 +472,37 @@ export function stepSimulation(state: SimState, input: InputState): void {
 
   let effectiveSteer = rawSteer as number;
   if (rawSteer === 0 && player.steerBufferTimer > 0) {
-    // Smoothly tapering buffered turn grace into apexes/gaps
     effectiveSteer =
       player.steerBufferDir * 0.45 * (player.steerBufferTimer / TURN_GRACE_SECONDS);
   }
 
+  // Slipstream near-miss boost decay
+  if (player.boostTimer > 0) {
+    player.boostTimer = Math.max(0, player.boostTimer - DT);
+  }
+
   // Longitudinal speed physics
   player.isBraking = input.brake;
+  const maxAllowedV =
+    player.boostTimer > 0 ? PLAYER_MAX_V + PLAYER_BOOST_BONUS_V : PLAYER_MAX_V;
   if (input.brake) {
     player.v = Math.max(PLAYER_MIN_V, player.v - 48 * track.grip * DT);
+  } else if (player.boostTimer > 0) {
+    player.v = Math.min(maxAllowedV, player.v + 42 * track.grip * DT);
+  } else if (player.v > PLAYER_MAX_V) {
+    // Gently bleed excess slipstream speed after boost expires
+    player.v = Math.max(PLAYER_MAX_V, player.v - 18 * DT);
   } else {
     player.v = Math.min(PLAYER_MAX_V, player.v + 23 * track.grip * DT);
   }
 
-  // Lateral steering + realistic cornering centrifugal drift
+  // Lateral steering + cornering centrifugal drift
   const sample = sampleTrack(track, player.s);
   const maxLatSpeed = 14.5 * track.grip;
   const targetVd = effectiveSteer * maxLatSpeed;
   const latResponsiveness = rawSteer !== 0 ? 15.5 * track.grip : 11.5 * track.grip;
   player.vd += (targetVd - player.vd) * Math.min(1, latResponsiveness * DT);
 
-  // Cornering centrifugal push if carrying excessive speed through high curvature
   const excessSpeed = Math.max(0, player.v - (track.isWet ? 50 : 55));
   const centrifugal = -sample.curvature * excessSpeed * excessSpeed * 0.24;
 
@@ -510,6 +516,10 @@ export function stepSimulation(state: SimState, input: InputState): void {
 
   if (state.tick % 3 === 0) {
     state.pathHistory.push({ x: player.x, y: player.y, s: player.s });
+  }
+  state.recentTrail.push({ x: player.x, y: player.y, heading: player.heading });
+  if (state.recentTrail.length > 16) {
+    state.recentTrail.shift();
   }
 
   // Update 15 deterministic AI cars
@@ -528,7 +538,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
     state.overtakeEvents.push({ tick: state.tick, newPosition: state.position });
   }
 
-  // Speed changes the lens (camera zoom + forward look-ahead)
+  // Speed changes the lens
   const speedNorm = clamp((player.v - 30) / (PLAYER_MAX_V - 30), 0, 1);
   const targetZoom = clamp(1.13 - speedNorm * 0.36, 0.76, 1.13);
   state.camera.zoom += (targetZoom - state.camera.zoom) * 0.1;
@@ -561,11 +571,12 @@ export function stepSimulation(state: SimState, input: InputState): void {
       culpritArchetype: "barrier",
       x: player.x,
       y: player.y,
+      heading: player.heading,
     });
     return;
   }
 
-  // Car-to-car collision check (elliptical hitbox in track coordinates)
+  // Car-to-car collision check (pass 1: verify zero collisions before awarding any near-miss!)
   for (const car of state.aiCars) {
     const ds = Math.abs(player.s - car.s);
     if (ds > CAR_HALF_LENGTH * 2.15) continue;
@@ -583,8 +594,41 @@ export function stepSimulation(state: SimState, input: InputState): void {
         culpritArchetype: car.archetype,
         x: (player.x + car.x) * 0.5,
         y: (player.y + car.y) * 0.5,
+        heading: player.heading,
       });
       return;
+    }
+  }
+
+  // Pass 2: Slipstream & Near-Miss graze detection (once per rival car per run)
+  for (const car of state.aiCars) {
+    const ds = Math.abs(player.s - car.s);
+    if (ds > CAR_HALF_LENGTH * 1.9) continue;
+    if (state.nearMissCarIds.includes(car.id)) continue;
+
+    const dd = Math.abs(player.d - car.d);
+    const extraSpinWidth = car.isSpinning ? 0.55 : 0;
+    const collisionWidth = CAR_HALF_WIDTH * 1.95 + extraSpinWidth;
+    const edgeGap = dd - collisionWidth;
+    if (edgeGap >= 0 && edgeGap <= NEAR_MISS_BAND_METERS) {
+      const shaveMeters = Math.max(0.02, edgeGap);
+      state.nearMissCarIds.push(car.id);
+      state.nearMissCount += 1;
+      player.boostTimer = NEAR_MISS_BOOST_SECONDS;
+
+      if (state.closestShaveMeters === null || shaveMeters < state.closestShaveMeters) {
+        state.closestShaveMeters = shaveMeters;
+        state.closestShaveCarId = car.id;
+      }
+
+      state.nearMissEvents.push({
+        tick: state.tick,
+        carId: car.id,
+        streak: state.nearMissCount,
+        shaveMeters,
+        x: (player.x + car.x) * 0.5,
+        y: (player.y + car.y) * 0.5,
+      });
     }
   }
 
@@ -602,6 +646,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
         culpritArchetype: "pace",
         x: player.x,
         y: player.y,
+        heading: player.heading,
       });
     }
   }
@@ -618,4 +663,42 @@ function triggerCrash(state: SimState, info: CrashInfo): void {
 export function computeSegmentsReached(s: number, finishS: number, won: boolean): number {
   if (won) return 6;
   return clamp(Math.floor((Math.max(0, s) / finishS) * 6), 0, 5);
+}
+
+export function replayInputsToGhostFrames(
+  mode: GameMode,
+  inputs: number[]
+): { frames: GhostFrame[]; finishTime: number; won: boolean; position: number; status: SimState["status"] } {
+  const sim = createSimulation(mode);
+  const frames: GhostFrame[] = [
+    {
+      x: sim.player.x,
+      y: sim.player.y,
+      heading: sim.player.heading,
+      s: sim.player.s,
+      isBraking: false,
+      boostActive: false,
+    },
+  ];
+
+  for (let i = 0; i < inputs.length; i++) {
+    if (sim.status === "crashed" || sim.status === "finished") break;
+    stepSimulation(sim, unpackInput(inputs[i]));
+    frames.push({
+      x: sim.player.x,
+      y: sim.player.y,
+      heading: sim.player.heading,
+      s: sim.player.s,
+      isBraking: sim.player.isBraking,
+      boostActive: sim.player.boostTimer > 0,
+    });
+  }
+
+  return {
+    frames,
+    finishTime: sim.time,
+    won: sim.status === "finished" && sim.position === 1,
+    position: sim.position,
+    status: sim.status,
+  };
 }

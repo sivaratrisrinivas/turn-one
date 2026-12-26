@@ -1,0 +1,193 @@
+import type { GameMode, InputState, TrackId } from "./types.ts";
+import { getDailyMode, getPracticeMode, PRACTICE_TRACK_IDS } from "./tracks.ts";
+
+const CODEC_VERSION = 1;
+const DATE_EPOCH_UTC = Date.UTC(2020, 0, 1);
+const MAX_TICKS = 1200; // 20 seconds at 60Hz
+
+export function packInput(input: InputState): number {
+  let bits = 0;
+  if (input.left) bits |= 1;
+  if (input.right) bits |= 2;
+  if (input.brake) bits |= 4;
+  if (input.throttle) bits |= 8;
+  return bits;
+}
+
+export function unpackInput(bits: number): InputState {
+  return {
+    left: (bits & 1) !== 0,
+    right: (bits & 2) !== 0,
+    brake: (bits & 4) !== 0,
+    throttle: (bits & 8) !== 0,
+  };
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof btoa === "function"
+      ? btoa(binary)
+      : Buffer.from(bytes).toString("base64");
+  return b64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(str: string): Uint8Array | null {
+  if (!str || str.length > 2400 || !/^[A-Za-z0-9_-]+$/.test(str)) {
+    return null;
+  }
+  const padLen = (4 - (str.length % 4)) % 4;
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
+  try {
+    if (typeof atob === "function") {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  } catch {
+    return null;
+  }
+}
+
+export function rleEncodeInputs(inputs: number[]): Uint8Array {
+  const out: number[] = [];
+  let i = 0;
+  while (i < inputs.length) {
+    const val = inputs[i] & 0x0f;
+    let count = 1;
+    while (i + count < inputs.length && (inputs[i + count] & 0x0f) === val && count < 16) {
+      count += 1;
+    }
+    out.push(((count - 1) << 4) | val);
+    i += count;
+  }
+  return new Uint8Array(out);
+}
+
+export function rleDecodeInputs(bytes: Uint8Array, expectedTicks?: number): number[] | null {
+  const out: number[] = [];
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    const val = b & 0x0f;
+    const count = ((b >> 4) & 0x0f) + 1;
+    if (out.length + count > MAX_TICKS) return null;
+    for (let k = 0; k < count; k++) {
+      out.push(val);
+    }
+  }
+  if (expectedTicks !== undefined && out.length !== expectedTicks) {
+    return null;
+  }
+  return out;
+}
+
+export function encodeInputStream(inputs: number[]): string {
+  return bytesToBase64Url(rleEncodeInputs(inputs));
+}
+
+export function decodeInputStream(encoded: string): number[] | null {
+  const bytes = base64UrlToBytes(encoded);
+  if (!bytes) return null;
+  return rleDecodeInputs(bytes);
+}
+
+function dateStrToDays(dateStr: string): number {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return 0;
+  const utc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  return Math.max(0, Math.min(65535, Math.floor((utc - DATE_EPOCH_UTC) / 86400000)));
+}
+
+function daysToDateStr(days: number): string {
+  const d = new Date(DATE_EPOCH_UTC + days * 86400000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export interface DecodedGhostChallenge {
+  mode: GameMode;
+  finishTimeMs: number;
+  inputs: number[];
+}
+
+export function encodeGhostChallenge(
+  mode: GameMode,
+  finishTimeSeconds: number,
+  inputs: number[]
+): string {
+  const clippedInputs = inputs.slice(0, MAX_TICKS);
+  const rle = rleEncodeInputs(clippedInputs);
+  const isPractice = mode.kind === "practice";
+  const trackIdx = Math.max(0, PRACTICE_TRACK_IDS.indexOf(mode.trackId));
+  const flags = (isPractice ? 1 : 0) | ((trackIdx & 0x07) << 1);
+  const finishMs = Math.max(0, Math.min(65535, Math.round(finishTimeSeconds * 1000)));
+  const totalTicks = clippedInputs.length;
+
+  const headerLen = isPractice ? 6 : 8;
+  const buf = new Uint8Array(headerLen + rle.length);
+  let offset = 0;
+
+  buf[offset++] = CODEC_VERSION;
+  buf[offset++] = flags;
+  buf[offset++] = (finishMs >> 8) & 0xff;
+  buf[offset++] = finishMs & 0xff;
+
+  if (!isPractice) {
+    const days = dateStrToDays(mode.dateStr);
+    buf[offset++] = (days >> 8) & 0xff;
+    buf[offset++] = days & 0xff;
+  }
+
+  buf[offset++] = (totalTicks >> 8) & 0xff;
+  buf[offset++] = totalTicks & 0xff;
+
+  buf.set(rle, offset);
+  return bytesToBase64Url(buf);
+}
+
+export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | null {
+  const bytes = base64UrlToBytes(encoded);
+  if (!bytes || bytes.length < 7) return null;
+
+  let offset = 0;
+  const version = bytes[offset++];
+  if (version !== CODEC_VERSION) return null;
+
+  const flags = bytes[offset++];
+  const isPractice = (flags & 1) === 1;
+  const trackIdx = (flags >> 1) & 0x07;
+  const trackId: TrackId | undefined = PRACTICE_TRACK_IDS[trackIdx];
+  if (!trackId) return null;
+
+  const finishTimeMs = (bytes[offset++] << 8) | bytes[offset++];
+
+  let mode: GameMode;
+  if (isPractice) {
+    mode = getPracticeMode(trackId);
+  } else {
+    if (bytes.length < 9) return null;
+    const days = (bytes[offset++] << 8) | bytes[offset++];
+    const dateStr = daysToDateStr(days);
+    mode = getDailyMode(dateStr);
+  }
+
+  const totalTicks = (bytes[offset++] << 8) | bytes[offset++];
+  if (totalTicks <= 0 || totalTicks > MAX_TICKS) return null;
+
+  const rleSlice = bytes.subarray(offset);
+  const inputs = rleDecodeInputs(rleSlice, totalTicks);
+  if (!inputs) return null;
+
+  return {
+    mode,
+    finishTimeMs,
+    inputs,
+  };
+}

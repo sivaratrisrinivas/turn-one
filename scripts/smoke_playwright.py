@@ -1,7 +1,8 @@
 import json, sys, time
 from playwright.sync_api import sync_playwright
 
-URL = "http://127.0.0.1:3094"
+BASE = "http://127.0.0.1:3095"
+VALID_GHOST = "AQMeoAC08PDwsPLy8rLw8PCw"
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, executable_path="/usr/bin/google-chrome")
@@ -11,84 +12,105 @@ with sync_playwright() as p:
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    resp = page.goto(URL, wait_until="networkidle")
-    assert resp and resp.status == 200, f"Bad status: {resp.status if resp else None}"
-    assert "noindex" in (resp.headers.get("x-robots-tag", "")), f"Missing x-robots-tag: {resp.headers}"
+    # 1. Corrupt ?ghost=!!!bad degrades gracefully with zero errors
+    resp = page.goto(f"{BASE}/?ghost=!!!bad", wait_until="networkidle")
+    assert resp and resp.status == 200
+    assert "noindex" in resp.headers.get("x-robots-tag", "")
+    assert page.get_by_test_id("challenger-badge").count() == 0, "Corrupt ghost should not show badge"
 
-    # Verify canvas exists and has dimensions
-    canvas = page.get_by_test_id("game-canvas")
-    box = canvas.bounding_box()
-    assert box and box["width"] > 400 and box["height"] > 300, f"Bad canvas box: {box}"
+    # 2. Valid ?ghost=... auto-loads exact seed and shows vs. 7.84s Ghost HUD badge
+    resp2 = page.goto(f"{BASE}/?ghost={VALID_GHOST}", wait_until="networkidle")
+    assert resp2 and resp2.status == 200
+    badge = page.get_by_test_id("challenger-badge")
+    badge.wait_for(state="visible", timeout=3000)
+    badge_text = badge.inner_text()
+    assert "vs. 7.84s Ghost" in badge_text, f"Unexpected badge text: {badge_text}"
 
-    # Screenshot 1: Ready screen
-    page.screenshot(path="/workspace/turn-one/scripts/shot-ready.png")
-
-    # Launch attempt 1 and hold left arrow to trigger a barrier crash
+    # 3. Crash twice so crash scars + multi-attempt ghosts are saved and replayed on Attempt 3
     page.get_by_test_id("launch-btn").click()
-    time.sleep(0.35)
-    t_mid = page.get_by_test_id("hud-time").inner_text()
-    assert float(t_mid.replace("s", "")) > 0.15, f"Timer did not advance: {t_mid}"
-
     page.keyboard.down("ArrowLeft")
-    banner = page.get_by_test_id("forensic-banner")
-    banner.wait_for(state="visible", timeout=5000)
+    page.get_by_test_id("forensic-banner").wait_for(state="visible", timeout=5000)
     page.keyboard.up("ArrowLeft")
-    banner_text = banner.inner_text()
-    assert "at " in banner_text and "s" in banner_text, f"Unexpected banner: {banner_text}"
 
-    # Verify chalk unlocked in localStorage
-    chalk_unlocked = page.evaluate("""() => {
+    page.get_by_test_id("next-attempt-btn").click()
+    page.keyboard.down("ArrowRight")
+    page.get_by_test_id("forensic-banner").wait_for(state="visible", timeout=5000)
+    page.keyboard.up("ArrowRight")
+
+    # Verify crashScars + rleInputs saved in localStorage
+    saved_stats = page.evaluate("""() => {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith('turn-one-session-v1:')) {
+        if (k && k.startsWith('turn-one-session-v1:practice:hairpin-squeeze')) {
           const val = JSON.parse(localStorage.getItem(k));
-          if (val && val.unlockedChalkS > 0) return val.unlockedChalkS;
+          return {
+            attempts: val.attempts.length,
+            scars: val.attempts.filter(a => a.crashScar).length,
+            rles: val.attempts.filter(a => a.rleInputs && a.rleInputs.length > 0).length
+          };
         }
       }
-      return 0;
+      return null;
     }""")
-    assert chalk_unlocked > 0, f"Chalk did not unlock: {chalk_unlocked}"
+    assert saved_stats and saved_stats["attempts"] == 2 and saved_stats["scars"] == 2 and saved_stats["rles"] == 2, f"Bad saved stats: {saved_stats}"
 
-    # Click Next Attempt so chalk arrows are visible on canvas, run briefly, and take screenshot
+    # Launch Attempt 3 (both prior crash scars + ghosts + challenger ghost active), capture screenshot
     page.get_by_test_id("next-attempt-btn").click()
-    time.sleep(0.55)
-    page.screenshot(path="/workspace/turn-one/scripts/shot-chalk-run.png")
+    time.sleep(0.45)
+    page.screenshot(path="/workspace/turn-one/scripts/shot-v2-ghosts.png")
 
-    # Switch across all 3 practice modes + Daily
-    for mode_name in ["Monza T1", "Hairpin Squeeze", "Rainy Chicane", "Daily"]:
-        page.get_by_role("button", name=mode_name, exact=True).click()
-        time.sleep(0.15)
-        assert page.get_by_test_id("game-canvas").is_visible()
+    # Verify Ghosts: ON/OFF toggle works
+    toggle = page.get_by_test_id("ghosts-toggle-btn")
+    assert "Ghosts: ON" in toggle.inner_text()
+    toggle.click()
+    assert "Ghosts: OFF" in toggle.inner_text()
+    toggle.click()
+    assert "Ghosts: ON" in toggle.inner_text()
 
-    # Complete all 6 attempts on Monza T1 to verify Share Card modal
+    # 4. Verify win modal with near-miss summary + both Copy Share Card & Copy Challenge Link buttons
+    page.evaluate("""() => {
+      const key = "turn-one-session-v1:practice:monza-t1";
+      localStorage.setItem(key, JSON.stringify({
+        modeKey: "practice:monza-t1",
+        attempts: [{
+          attemptNumber: 1,
+          won: true,
+          position: 1,
+          time: 7.72,
+          maxS: 470,
+          segmentsReached: 6,
+          crashMessage: null,
+          rleInputs: "8AAA",
+          crashScar: null,
+          nearMissCount: 4,
+          closestShaveMeters: 0.14,
+          closestShaveCarId: 7
+        }],
+        unlockedChalkS: 470,
+        bestS: 470,
+        bestPath: [],
+        completed: true,
+        won: true
+      }));
+    }""")
     page.get_by_role("button", name="Monza T1", exact=True).click()
-    time.sleep(0.15)
-    for attempt in range(6):
-        if attempt == 0:
-            page.get_by_test_id("launch-btn").click()
-        else:
-            page.get_by_test_id("next-attempt-btn").click()
-        page.keyboard.down("ArrowLeft")
-        if attempt < 5:
-            page.get_by_test_id("forensic-banner").wait_for(state="visible", timeout=5000)
-        else:
-            page.get_by_test_id("summary-modal").wait_for(state="visible", timeout=5000)
-        page.keyboard.up("ArrowLeft")
-
-    share_text = page.get_by_test_id("share-card-preview").inner_text()
-    assert "TURN ONE · Monza T1 (Practice)" in share_text, f"Bad share card: {share_text}"
-    assert "💥" in share_text, f"Missing crash emoji in share card: {share_text}"
-    page.screenshot(path="/workspace/turn-one/scripts/shot-summary.png")
+    page.get_by_test_id("summary-modal").wait_for(state="visible", timeout=3000)
+    nm_text = page.get_by_test_id("nearmiss-summary").inner_text()
+    assert "4 near-misses" in nm_text and "14cm shave" in nm_text and "Car #7" in nm_text, f"Bad near-miss text: {nm_text}"
+    assert page.get_by_test_id("copy-share-btn").is_visible()
+    assert page.get_by_test_id("copy-challenge-btn").is_visible()
+    share_card = page.get_by_test_id("share-card-preview").inner_text()
+    assert "⚡ 4 near-misses · 14cm shave" in share_card, f"Missing near-miss line in share card: {share_card}"
+    page.screenshot(path="/workspace/turn-one/scripts/shot-v2-win.png")
 
     assert len(console_errors) == 0, f"Console errors: {console_errors}"
     assert len(page_errors) == 0, f"Page errors: {page_errors}"
 
     print(json.dumps({
         "ok": True,
-        "t_mid": t_mid,
-        "banner": banner_text.splitlines()[-1] if banner_text else "",
-        "chalk_unlocked": round(chalk_unlocked, 1),
-        "share_card_lines": len(share_text.splitlines()),
+        "badge_text": badge_text,
+        "saved_stats": saved_stats,
+        "nearmiss_summary": nm_text,
         "console_errors": len(console_errors),
         "page_errors": len(page_errors),
     }))
