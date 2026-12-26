@@ -1,4 +1,18 @@
-export type TrackId = "monza-t1" | "hairpin-squeeze" | "rainy-chicane";
+export type TrackId =
+  | "monza-t1"
+  | "spa-la-source"
+  | "monaco-sainte-devote"
+  | "suzuka-esses"
+  | "interlagos-senna-s"
+  | "singapore-wet"
+  | "baku-castle"
+  | "silverstone-maggotts"
+  | "red-bull-crest"
+  | "cota-climb"
+  | "yas-marina-hairpin"
+  | "las-vegas-strip";
+
+export type LaunchQuality = "perfect" | "normal" | "bog";
 
 export type GameMode =
   | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string }
@@ -27,13 +41,27 @@ export interface TrackSample {
   halfWidth: number;
 }
 
+export interface OilPatch {
+  startS: number;
+  endS: number;
+  dCenter: number;
+  halfWidth: number;
+}
+
 export interface TrackDef {
   id: TrackId;
+  order: number;
+  countryCode: string;
   name: string;
   subtitle: string;
   finishS: number;
   grip: number;
   isWet: boolean;
+  streetWalls: boolean;
+  wallName?: string;
+  oilPatch?: OilPatch;
+  hasChainReaction: boolean;
+  parTimeMs: number;
   brakingZoneStartS: number;
   brakingZoneEndS: number;
   apexS: number;
@@ -54,6 +82,8 @@ export interface AiCarSpec {
   eventS: number;
   eventDuration: number;
   spinDir: -1 | 1;
+  chainReactionTime?: number;
+  chainReactionDeflectD?: number;
 }
 
 export interface AiCarState {
@@ -71,6 +101,17 @@ export interface AiCarState {
   isBraking: boolean;
   isSpinning: boolean;
   maneuverActive: boolean;
+}
+
+export interface ChainReactionIncident {
+  triggerTime: number;
+  triggerS: number;
+  culpritCarId: number;
+  victimCarId: number;
+  impactX: number;
+  impactY: number;
+  deflectionD: number;
+  label: string;
 }
 
 export interface ChalkArrow {
@@ -103,6 +144,9 @@ export interface PlayerState {
   steerBufferDir: -1 | 0 | 1;
   steerBufferTimer: number;
   boostTimer: number;
+  launchSurgeTimer: number;
+  bogTimer: number;
+  onOil: boolean;
 }
 
 export interface CameraState {
@@ -130,6 +174,7 @@ export interface CrashInfo {
 export interface SimState {
   mode: GameMode;
   track: TrackDef;
+  launchQuality: LaunchQuality;
   status: RunStatus;
   time: number;
   tick: number;
@@ -137,6 +182,7 @@ export interface SimState {
   player: PlayerState;
   aiSpecs: AiCarSpec[];
   aiCars: AiCarState[];
+  chainReaction: ChainReactionIncident | null;
   chalkArrows: ChalkArrow[];
   position: number; // 1..16
   lastPosition: number;
@@ -160,6 +206,7 @@ export interface CrashScar {
   y: number;
   heading: number;
   skidTrail: { x: number; y: number; heading: number }[];
+  crashTick?: number;
 }
 
 export interface GhostFrame {
@@ -167,6 +214,7 @@ export interface GhostFrame {
   y: number;
   heading: number;
   s: number;
+  v: number;
   isBraking: boolean;
   boostActive: boolean;
 }
@@ -176,6 +224,7 @@ export interface GhostReplay {
   kind: "attempt" | "challenger";
   attemptNumber?: number;
   finishTime?: number;
+  crashScar?: CrashScar | null;
   frames: GhostFrame[];
 }
 
@@ -187,8 +236,8 @@ export interface AttemptRecord {
   maxS: number;
   segmentsReached: number; // 0..6
   crashMessage: string | null;
-  // v2 optional fields (backwards-compatible with v1 localStorage)
   rleInputs?: string;
+  launchQuality?: LaunchQuality;
   crashScar?: CrashScar | null;
   nearMissCount?: number;
   closestShaveMeters?: number | null;
@@ -204,3 +253,13 @@ export interface SessionState {
   completed: boolean;
   won: boolean;
 }
+
+export interface MedalProgress {
+  bronze: boolean;
+  silver: boolean;
+  gold: boolean;
+  bestTimeMs: number | null;
+  bestAttempts: number | null;
+}
+
+export type ChampionshipProgress = Record<TrackId, MedalProgress>;

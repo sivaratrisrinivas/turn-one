@@ -146,6 +146,51 @@ export class TurnOneAudio {
     }
   }
 
+
+  public playLightBeep(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(440, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  public playLightsOut(quality: "perfect" | "normal" | "bog"): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freq = quality === "perfect" ? 1046.5 : quality === "bog" ? 220 : 880;
+    const osc = ctx.createOscillator();
+    osc.type = quality === "bog" ? "sawtooth" : "triangle";
+    osc.frequency.setValueAtTime(freq, now);
+    if (quality === "perfect") {
+      osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.14);
+    }
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
   public playOvertake(newPosition: number): void {
     if (this.muted) return;
     const ctx = this.ensureContext();

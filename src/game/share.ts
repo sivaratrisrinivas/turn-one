@@ -1,5 +1,12 @@
-import type { AttemptRecord, GameMode, SessionState } from "./types.ts";
-import { getTrack } from "./tracks.ts";
+import type {
+  AttemptRecord,
+  ChampionshipProgress,
+  GameMode,
+  MedalProgress,
+  SessionState,
+  TrackId,
+} from "./types.ts";
+import { CHAMPIONSHIP_TRACK_IDS, getTrack } from "./tracks.ts";
 
 export function getModeKey(mode: GameMode): string {
   return mode.kind === "daily" ? `daily:${mode.dateStr}` : `practice:${mode.trackId}`;
@@ -52,7 +59,52 @@ export function formatShareCard(mode: GameMode, session: SessionState): string {
   return lines.join("\n");
 }
 
+export function evaluateMedals(
+  trackId: TrackId,
+  attemptNumber: number,
+  finishTimeSeconds: number,
+  nearMissCount: number,
+  won: boolean
+): { bronze: boolean; silver: boolean; gold: boolean } {
+  if (!won || attemptNumber > 6) {
+    return { bronze: false, silver: false, gold: false };
+  }
+  const track = getTrack(trackId);
+  const finishMs = Math.round(finishTimeSeconds * 1000);
+  const bronze = true;
+  const silver = attemptNumber <= 3 || finishMs <= track.parTimeMs;
+  const gold = attemptNumber === 1 || (nearMissCount >= 4 && finishMs <= track.parTimeMs);
+  return { bronze, silver, gold };
+}
+
+export function countTotalMedals(progress: ChampionshipProgress): number {
+  let total = 0;
+  for (const id of CHAMPIONSHIP_TRACK_IDS) {
+    const m = progress[id];
+    if (!m) continue;
+    if (m.bronze) total += 1;
+    if (m.silver) total += 1;
+    if (m.gold) total += 1;
+  }
+  return total;
+}
+
+export function createEmptyChampionship(): ChampionshipProgress {
+  const out = {} as ChampionshipProgress;
+  for (const id of CHAMPIONSHIP_TRACK_IDS) {
+    out[id] = {
+      bronze: false,
+      silver: false,
+      gold: false,
+      bestTimeMs: null,
+      bestAttempts: null,
+    };
+  }
+  return out;
+}
+
 const STORAGE_PREFIX = "turn-one-session-v1:";
+const CHAMPIONSHIP_STORAGE_ID = "turn-one-championship-v3";
 
 export function loadSession(mode: GameMode): SessionState {
   if (typeof window === "undefined") return createEmptySession(mode);
@@ -61,12 +113,12 @@ export function loadSession(mode: GameMode): SessionState {
     if (!raw) return createEmptySession(mode);
     const parsed = JSON.parse(raw) as Partial<SessionState>;
     if (!parsed || !Array.isArray(parsed.attempts)) return createEmptySession(mode);
-    // Graceful migration from v1 sessions (optional v2 fields default safely)
     return {
       modeKey: parsed.modeKey ?? getModeKey(mode),
       attempts: parsed.attempts.map((a) => ({
         ...a,
         rleInputs: typeof a.rleInputs === "string" ? a.rleInputs : undefined,
+        launchQuality: a.launchQuality ?? "normal",
         crashScar: a.crashScar ?? null,
         nearMissCount: typeof a.nearMissCount === "number" ? a.nearMissCount : 0,
         closestShaveMeters:
@@ -92,4 +144,66 @@ export function saveSession(mode: GameMode, session: SessionState): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function loadChampionshipProgress(): ChampionshipProgress {
+  const base = createEmptyChampionship();
+  if (typeof window === "undefined") return base;
+  try {
+    const raw = window.localStorage.getItem(CHAMPIONSHIP_STORAGE_ID);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Record<TrackId, Partial<MedalProgress>>>;
+      for (const id of CHAMPIONSHIP_TRACK_IDS) {
+        const cur = parsed[id];
+        if (cur) {
+          base[id] = {
+            bronze: Boolean(cur.bronze),
+            silver: Boolean(cur.silver),
+            gold: Boolean(cur.gold),
+            bestTimeMs: typeof cur.bestTimeMs === "number" ? cur.bestTimeMs : null,
+            bestAttempts: typeof cur.bestAttempts === "number" ? cur.bestAttempts : null,
+          };
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt championship cache
+  }
+  return base;
+}
+
+export function recordChampionshipWin(
+  trackId: TrackId,
+  attemptNumber: number,
+  finishTimeSeconds: number,
+  nearMissCount: number
+): ChampionshipProgress {
+  const prog = loadChampionshipProgress();
+  const cur = prog[trackId] ?? {
+    bronze: false,
+    silver: false,
+    gold: false,
+    bestTimeMs: null,
+    bestAttempts: null,
+  };
+  const earned = evaluateMedals(trackId, attemptNumber, finishTimeSeconds, nearMissCount, true);
+  const finishMs = Math.round(finishTimeSeconds * 1000);
+
+  prog[trackId] = {
+    bronze: cur.bronze || earned.bronze,
+    silver: cur.silver || earned.silver,
+    gold: cur.gold || earned.gold,
+    bestTimeMs: cur.bestTimeMs === null ? finishMs : Math.min(cur.bestTimeMs, finishMs),
+    bestAttempts:
+      cur.bestAttempts === null ? attemptNumber : Math.min(cur.bestAttempts, attemptNumber),
+  };
+
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(CHAMPIONSHIP_STORAGE_ID, JSON.stringify(prog));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return prog;
 }

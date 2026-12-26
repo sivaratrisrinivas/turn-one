@@ -2,11 +2,13 @@ import type {
   AiCarSpec,
   AiCarState,
   Archetype,
+  ChainReactionIncident,
   ChalkArrow,
   CrashInfo,
   GameMode,
   GhostFrame,
   InputState,
+  LaunchQuality,
   SimState,
   TrackDef,
 } from "./types.ts";
@@ -52,10 +54,10 @@ interface SafeProfile {
 }
 
 function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
-  const d1 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.8, 4.8);
-  const d2 = -Math.sign(d1) * randRange(rng, 2.5, 4.5);
-  const d3 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.2, 4.0);
-  const d4 = -Math.sign(d3) * randRange(rng, 1.8, 3.8);
+  const d1 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.4, 4.2);
+  const d2 = -Math.sign(d1) * randRange(rng, 2.2, 4.0);
+  const d3 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.0, 3.6);
+  const d4 = -Math.sign(d3) * randRange(rng, 1.8, 3.4);
 
   const waypoints = [
     { s: 0, d: 0, targetV: 66 },
@@ -68,7 +70,18 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
 
   for (const wp of waypoints) {
     const hw = sampleTrack(track, wp.s).halfWidth;
-    wp.d = clamp(wp.d, -(hw - 3.0), hw - 3.0);
+    wp.d = clamp(wp.d, -(hw - 2.9), hw - 2.9);
+    // Keep safe corridor cleanly off any oil patch
+    if (track.oilPatch && wp.s >= track.oilPatch.startS - 15 && wp.s <= track.oilPatch.endS + 15) {
+      const distOil = wp.d - track.oilPatch.dCenter;
+      if (Math.abs(distOil) < track.oilPatch.halfWidth + 1.2) {
+        wp.d = clamp(
+          track.oilPatch.dCenter - Math.sign(track.oilPatch.dCenter || 1) * (track.oilPatch.halfWidth + 2.2),
+          -(hw - 2.9),
+          hw - 2.9
+        );
+      }
+    }
   }
 
   function evalAtS(s: number): { d: number; targetV: number } {
@@ -114,7 +127,7 @@ function buildAiSpecs(
   track: TrackDef,
   rng: () => number,
   safe: SafeProfile
-): AiCarSpec[] {
+): { specs: AiCarSpec[]; chainReaction: ChainReactionIncident | null } {
   const pool: Archetype[] = [
     "early-braker",
     "early-braker",
@@ -221,35 +234,74 @@ function buildAiSpecs(
       spinDir,
     };
 
-    for (let iter = 0; iter < 5; iter++) {
-      let worstOverlap = 0;
-      let pushSign = targetSide;
-      for (let tick = 0; tick <= 560; tick += 2) {
-        const t = tick * DT;
-        const ref = safe.evalAtTime(t);
-        const st = evaluateAiCar(track, spec, t);
-        if (Math.abs(st.s - ref.s) < 11.0) {
-          const req = st.isSpinning ? 4.3 : 3.7;
-          const dist = Math.abs(st.d - ref.d);
-          if (dist < req) {
-            const overlap = req - dist;
-            if (overlap > worstOverlap) {
-              worstOverlap = overlap;
-              pushSign = st.d >= ref.d ? 1 : -1;
-            }
-          }
-        }
-      }
-      if (worstOverlap <= 0.01) break;
-      const hw = sampleTrack(track, passRef.s).halfWidth;
-      spec.dTarget = clamp(spec.dTarget + pushSign * (worstOverlap + 0.5), -(hw - 1.45), hw - 1.45);
-      spec.d0 = clamp(spec.d0 + pushSign * (worstOverlap + 0.35), -(hw - 1.45), hw - 1.45);
-    }
-
+    auditCorridorClearance(track, spec, safe, passRef.s, targetSide);
     specs.push(spec);
   }
 
-  return specs;
+  // Script deterministic mid-pack chain-reaction incident on eligible circuits
+  let chainReaction: ChainReactionIncident | null = null;
+  if (track.hasChainReaction) {
+    const culprit = specs.find((s) => s.id === 6);
+    const victim = specs.find((s) => s.id === 7);
+    if (culprit && victim) {
+      const triggerTime = 2.95;
+      const cState = evaluateAiCar(track, culprit, triggerTime);
+      const refAtTrigger = safe.evalAtTime(triggerTime);
+      // Deflect victim away from safe corridor (toward the outer barrier on its side)
+      const awaySign = cState.d >= refAtTrigger.d ? 1 : -1;
+      const deflectionD = awaySign * 2.2;
+      victim.chainReactionTime = triggerTime;
+      victim.chainReactionDeflectD = deflectionD;
+      // Re-audit victim so deflection never violates safe corridor
+      auditCorridorClearance(track, victim, safe, cState.s, awaySign);
+      const vImpact = evaluateAiCar(track, victim, triggerTime);
+      chainReaction = {
+        triggerTime,
+        triggerS: vImpact.s,
+        culpritCarId: culprit.id,
+        victimCarId: victim.id,
+        impactX: vImpact.x,
+        impactY: vImpact.y,
+        deflectionD,
+        label: `⚠ INCIDENT @ ${triggerTime.toFixed(1)}S · #${culprit.id} × #${victim.id}`,
+      };
+    }
+  }
+
+  return { specs, chainReaction };
+}
+
+function auditCorridorClearance(
+  track: TrackDef,
+  spec: AiCarSpec,
+  safe: SafeProfile,
+  passS: number,
+  defaultSign: number
+): void {
+  for (let iter = 0; iter < 5; iter++) {
+    let worstOverlap = 0;
+    let pushSign = defaultSign || 1;
+    for (let tick = 0; tick <= 560; tick += 2) {
+      const t = tick * DT;
+      const ref = safe.evalAtTime(t);
+      const st = evaluateAiCar(track, spec, t);
+      if (Math.abs(st.s - ref.s) < 11.0) {
+        const req = st.isSpinning ? 4.3 : 3.7;
+        const dist = Math.abs(st.d - ref.d);
+        if (dist < req) {
+          const overlap = req - dist;
+          if (overlap > worstOverlap) {
+            worstOverlap = overlap;
+            pushSign = st.d >= ref.d ? 1 : -1;
+          }
+        }
+      }
+    }
+    if (worstOverlap <= 0.01) break;
+    const hw = sampleTrack(track, passS).halfWidth;
+    spec.dTarget = clamp(spec.dTarget + pushSign * (worstOverlap + 0.5), -(hw - 1.45), hw - 1.45);
+    spec.d0 = clamp(spec.d0 + pushSign * (worstOverlap + 0.35), -(hw - 1.45), hw - 1.45);
+  }
 }
 
 export function evaluateAiCar(
@@ -308,6 +360,21 @@ export function evaluateAiCar(
     }
   }
 
+  // Mid-pack chain-reaction deflection after triggerTime
+  if (
+    spec.chainReactionTime !== undefined &&
+    spec.chainReactionDeflectD !== undefined &&
+    t >= spec.chainReactionTime
+  ) {
+    const crU = smoothstep(spec.chainReactionTime, spec.chainReactionTime + 0.65, t);
+    d += spec.chainReactionDeflectD * crU;
+    s -= 4.5 * crU;
+    isBraking = true;
+    if (crU > 0.05 && crU < 0.9) {
+      yawOffset += Math.sign(spec.chainReactionDeflectD) * 0.36 * Math.sin(Math.PI * crU);
+    }
+  }
+
   const pt = trackToWorld(track, s, d);
   const clampedD = clamp(d, -(pt.halfWidth - 1.35), pt.halfWidth - 1.35);
   const world = clampedD === d ? pt : trackToWorld(track, s, clampedD);
@@ -362,18 +429,29 @@ function buildChalkArrows(track: TrackDef, specs: AiCarSpec[]): ChalkArrow[] {
   return arrows;
 }
 
-export function createSimulation(mode: GameMode): SimState {
+export function createSimulation(
+  mode: GameMode,
+  launchQuality: LaunchQuality = "normal"
+): SimState {
   const track = getTrack(mode.trackId);
   const rng = createPrng(mode.seed);
   const safe = buildSafeCorridor(track, rng);
-  const aiSpecs = buildAiSpecs(track, rng, safe);
+  const { specs: aiSpecs, chainReaction } = buildAiSpecs(track, rng, safe);
   const aiCars = aiSpecs.map((spec) => evaluateAiCar(track, spec, 0));
   const chalkArrows = buildChalkArrows(track, aiSpecs);
   const startWorld = trackToWorld(track, 0, 0);
 
+  const startV =
+    launchQuality === "perfect"
+      ? PLAYER_START_V + 4.0
+      : launchQuality === "bog"
+      ? PLAYER_START_V - 7.5
+      : PLAYER_START_V;
+
   return {
     mode,
     track,
+    launchQuality,
     status: "ready",
     time: 0,
     tick: 0,
@@ -381,7 +459,7 @@ export function createSimulation(mode: GameMode): SimState {
     player: {
       s: 0,
       d: 0,
-      v: PLAYER_START_V,
+      v: startV,
       vd: 0,
       x: startWorld.x,
       y: startWorld.y,
@@ -390,9 +468,13 @@ export function createSimulation(mode: GameMode): SimState {
       steerBufferDir: 0,
       steerBufferTimer: 0,
       boostTimer: 0,
+      launchSurgeTimer: launchQuality === "perfect" ? 0.3 : 0,
+      bogTimer: launchQuality === "bog" ? 0.45 : 0,
+      onOil: false,
     },
     aiSpecs,
     aiCars,
+    chainReaction,
     chalkArrows,
     position: 16,
     lastPosition: 16,
@@ -476,31 +558,50 @@ export function stepSimulation(state: SimState, input: InputState): void {
       player.steerBufferDir * 0.45 * (player.steerBufferTimer / TURN_GRACE_SECONDS);
   }
 
-  // Slipstream near-miss boost decay
+  // Timers decay
   if (player.boostTimer > 0) {
     player.boostTimer = Math.max(0, player.boostTimer - DT);
   }
+  if (player.launchSurgeTimer > 0) {
+    player.launchSurgeTimer = Math.max(0, player.launchSurgeTimer - DT);
+  }
+  if (player.bogTimer > 0) {
+    player.bogTimer = Math.max(0, player.bogTimer - DT);
+  }
+
+  // Oil patch traction check
+  const oil = track.oilPatch;
+  player.onOil = Boolean(
+    oil &&
+      player.s >= oil.startS &&
+      player.s <= oil.endS &&
+      Math.abs(player.d - oil.dCenter) <= oil.halfWidth
+  );
+  const localGrip = player.onOil ? track.grip * 0.58 : track.grip;
 
   // Longitudinal speed physics
   player.isBraking = input.brake;
   const maxAllowedV =
     player.boostTimer > 0 ? PLAYER_MAX_V + PLAYER_BOOST_BONUS_V : PLAYER_MAX_V;
   if (input.brake) {
-    player.v = Math.max(PLAYER_MIN_V, player.v - 48 * track.grip * DT);
+    player.v = Math.max(PLAYER_MIN_V, player.v - 48 * localGrip * DT);
+  } else if (player.bogTimer > 0) {
+    player.v = Math.min(PLAYER_MAX_V, player.v + 9 * localGrip * DT);
   } else if (player.boostTimer > 0) {
-    player.v = Math.min(maxAllowedV, player.v + 42 * track.grip * DT);
+    player.v = Math.min(maxAllowedV, player.v + 42 * localGrip * DT);
+  } else if (player.launchSurgeTimer > 0) {
+    player.v = Math.min(PLAYER_MAX_V + 3.0, player.v + 32 * localGrip * DT);
   } else if (player.v > PLAYER_MAX_V) {
-    // Gently bleed excess slipstream speed after boost expires
     player.v = Math.max(PLAYER_MAX_V, player.v - 18 * DT);
   } else {
-    player.v = Math.min(PLAYER_MAX_V, player.v + 23 * track.grip * DT);
+    player.v = Math.min(PLAYER_MAX_V, player.v + 23 * localGrip * DT);
   }
 
   // Lateral steering + cornering centrifugal drift
   const sample = sampleTrack(track, player.s);
-  const maxLatSpeed = 14.5 * track.grip;
+  const maxLatSpeed = 14.5 * localGrip;
   const targetVd = effectiveSteer * maxLatSpeed;
-  const latResponsiveness = rawSteer !== 0 ? 15.5 * track.grip : 11.5 * track.grip;
+  const latResponsiveness = rawSteer !== 0 ? 15.5 * localGrip : 11.5 * localGrip;
   player.vd += (targetVd - player.vd) * Math.min(1, latResponsiveness * DT);
 
   const excessSpeed = Math.max(0, player.v - (track.isWet ? 50 : 55));
@@ -549,13 +650,15 @@ export function stepSimulation(state: SimState, input: InputState): void {
   state.camera.x += (targetCamX - state.camera.x) * 0.18;
   state.camera.y += (targetCamY - state.camera.y) * 0.18;
 
-  // Barrier collision check
-  const maxSafeD = world.halfWidth - CAR_HALF_WIDTH - 0.15;
+  // Barrier / Street Wall collision check
+  const maxSafeD = world.halfWidth - CAR_HALF_WIDTH - (track.streetWalls ? 0.05 : 0.15);
   if (Math.abs(player.d) > maxSafeD) {
     const isInside =
       Math.abs(world.curvature) > 0.003 &&
       Math.sign(player.d) === Math.sign(world.curvature);
-    const sideLabel = isInside
+    const sideLabel = track.streetWalls && track.wallName
+      ? track.wallName
+      : isInside
       ? "inside apex barrier"
       : Math.abs(world.curvature) > 0.003
       ? "outside corner wall"
@@ -576,7 +679,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
     return;
   }
 
-  // Car-to-car collision check (pass 1: verify zero collisions before awarding any near-miss!)
+  // Car-to-car collision check
   for (const car of state.aiCars) {
     const ds = Math.abs(player.s - car.s);
     if (ds > CAR_HALF_LENGTH * 2.15) continue;
@@ -600,7 +703,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
     }
   }
 
-  // Pass 2: Slipstream & Near-Miss graze detection (once per rival car per run)
+  // Slipstream & Near-Miss graze detection (once per rival car per run)
   for (const car of state.aiCars) {
     const ds = Math.abs(player.s - car.s);
     if (ds > CAR_HALF_LENGTH * 1.9) continue;
@@ -667,15 +770,17 @@ export function computeSegmentsReached(s: number, finishS: number, won: boolean)
 
 export function replayInputsToGhostFrames(
   mode: GameMode,
-  inputs: number[]
+  inputs: number[],
+  launchQuality: LaunchQuality = "normal"
 ): { frames: GhostFrame[]; finishTime: number; won: boolean; position: number; status: SimState["status"] } {
-  const sim = createSimulation(mode);
+  const sim = createSimulation(mode, launchQuality);
   const frames: GhostFrame[] = [
     {
       x: sim.player.x,
       y: sim.player.y,
       heading: sim.player.heading,
       s: sim.player.s,
+      v: sim.player.v,
       isBraking: false,
       boostActive: false,
     },
@@ -689,6 +794,7 @@ export function replayInputsToGhostFrames(
       y: sim.player.y,
       heading: sim.player.heading,
       s: sim.player.s,
+      v: sim.player.v,
       isBraking: sim.player.isBraking,
       boostActive: sim.player.boostTimer > 0,
     });

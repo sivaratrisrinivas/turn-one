@@ -1,4 +1,4 @@
-import type { GameMode, TrackDef, TrackId, TrackSample } from "./types.ts";
+import type { GameMode, OilPatch, TrackDef, TrackId, TrackSample } from "./types.ts";
 import { hashString } from "./prng.ts";
 
 const EPOCH_UTC = Date.UTC(2026, 11, 26); // 2026-12-26 = TURN ONE #1
@@ -9,26 +9,34 @@ function smoothBump(s: number, center: number, halfSpan: number): number {
   return 0.5 * (1 + Math.cos(Math.PI * x));
 }
 
-function buildTrack(
-  id: TrackId,
-  name: string,
-  subtitle: string,
-  finishS: number,
-  grip: number,
-  isWet: boolean,
-  brakingZoneStartS: number,
-  brakingZoneEndS: number,
-  apexS: number,
-  curvatureFn: (s: number) => number,
-  halfWidthFn: (s: number) => number
-): TrackDef {
+interface TrackBlueprint {
+  id: TrackId;
+  order: number;
+  countryCode: string;
+  name: string;
+  subtitle: string;
+  finishS: number;
+  grip: number;
+  isWet: boolean;
+  streetWalls: boolean;
+  wallName?: string;
+  oilPatch?: OilPatch;
+  hasChainReaction: boolean;
+  parTimeMs: number;
+  brakingZoneStartS: number;
+  brakingZoneEndS: number;
+  apexS: number;
+  curvatureFn: (s: number) => number;
+  halfWidthFn: (s: number) => number;
+}
+
+function buildTrack(bp: TrackBlueprint): TrackDef {
   const minS = -60;
-  const maxS = finishS + 140;
+  const maxS = bp.finishS + 140;
   const step = 0.5;
   const count = Math.ceil((maxS - minS) / step) + 1;
   const samples: TrackSample[] = [];
 
-  // Integrate forward from s = 0, then backward from s = 0 so s = 0 is always (0, 0, -PI/2)
   const zeroIdx = Math.round((0 - minS) / step);
   const xs = new Float64Array(count);
   const ys = new Float64Array(count);
@@ -38,8 +46,8 @@ function buildTrack(
 
   for (let i = 0; i < count; i++) {
     const s = minS + i * step;
-    ks[i] = curvatureFn(s);
-    ws[i] = halfWidthFn(s);
+    ks[i] = bp.curvatureFn(s);
+    ws[i] = bp.halfWidthFn(s);
   }
 
   xs[zeroIdx] = 0;
@@ -76,75 +84,280 @@ function buildTrack(
   }
 
   return {
-    id,
-    name,
-    subtitle,
-    finishS,
-    grip,
-    isWet,
-    brakingZoneStartS,
-    brakingZoneEndS,
-    apexS,
+    id: bp.id,
+    order: bp.order,
+    countryCode: bp.countryCode,
+    name: bp.name,
+    subtitle: bp.subtitle,
+    finishS: bp.finishS,
+    grip: bp.grip,
+    isWet: bp.isWet,
+    streetWalls: bp.streetWalls,
+    wallName: bp.wallName,
+    oilPatch: bp.oilPatch,
+    hasChainReaction: bp.hasChainReaction,
+    parTimeMs: bp.parTimeMs,
+    brakingZoneStartS: bp.brakingZoneStartS,
+    brakingZoneEndS: bp.brakingZoneEndS,
+    apexS: bp.apexS,
     samples,
     sampleStep: step,
     minS,
   };
 }
 
-const TRACK_CACHE: Record<TrackId, TrackDef> = {
-  "monza-t1": buildTrack(
-    "monza-t1",
-    "Monza T1",
-    "Fast straight into a tight right-left chicane",
-    470,
-    1.0,
-    false,
-    155,
-    220,
-    245,
-    (s) =>
-      0.0155 * smoothBump(s, 232, 54) -
-      0.0145 * smoothBump(s, 326, 56),
-    (s) => 10.6 - 1.4 * smoothBump(s, 275, 90)
-  ),
-  "hairpin-squeeze": buildTrack(
-    "hairpin-squeeze",
-    "Hairpin Squeeze",
-    "Wide braking funnel pinching into a sharp hairpin",
-    455,
-    1.0,
-    false,
-    145,
-    210,
-    255,
-    (s) => 0.0185 * smoothBump(s, 255, 84),
-    (s) => 10.4 + 1.8 * smoothBump(s, 175, 45) - 1.7 * smoothBump(s, 265, 65)
-  ),
-  "rainy-chicane": buildTrack(
-    "rainy-chicane",
-    "Rainy Chicane",
-    "Wet tarmac, longer braking, slick spinout arcs",
-    465,
-    0.84,
-    true,
-    140,
-    215,
-    245,
-    (s) =>
-      -0.0135 * smoothBump(s, 225, 56) +
-      0.0152 * smoothBump(s, 325, 58),
-    (s) => 10.8 - 1.2 * smoothBump(s, 275, 95)
-  ),
-};
-
-export const PRACTICE_TRACK_IDS: TrackId[] = [
-  "monza-t1",
-  "hairpin-squeeze",
-  "rainy-chicane",
+const BLUEPRINTS: TrackBlueprint[] = [
+  {
+    id: "monza-t1",
+    order: 1,
+    countryCode: "ITA",
+    name: "Monza Bottleneck",
+    subtitle: "Heavy braking straight into a tight right-left chicane",
+    finishS: 470,
+    grip: 1.0,
+    isWet: false,
+    streetWalls: false,
+    hasChainReaction: true,
+    parTimeMs: 7850,
+    brakingZoneStartS: 155,
+    brakingZoneEndS: 220,
+    apexS: 245,
+    curvatureFn: (s) => 0.0155 * smoothBump(s, 232, 54) - 0.0145 * smoothBump(s, 326, 56),
+    halfWidthFn: (s) => 10.6 - 1.4 * smoothBump(s, 275, 90),
+  },
+  {
+    id: "spa-la-source",
+    order: 2,
+    countryCode: "BEL",
+    name: "Spa La Source",
+    subtitle: "Wide braking funnel pinching into a tight late hairpin",
+    finishS: 455,
+    grip: 1.0,
+    isWet: false,
+    streetWalls: false,
+    hasChainReaction: true,
+    parTimeMs: 7750,
+    brakingZoneStartS: 145,
+    brakingZoneEndS: 210,
+    apexS: 255,
+    curvatureFn: (s) => 0.0185 * smoothBump(s, 255, 84),
+    halfWidthFn: (s) => 10.4 + 1.8 * smoothBump(s, 175, 45) - 1.7 * smoothBump(s, 265, 65),
+  },
+  {
+    id: "monaco-sainte-devote",
+    order: 3,
+    countryCode: "MCO",
+    name: "Monaco Sainte Dévote",
+    subtitle: "Zero-margin concrete street walls into a blind uphill right",
+    finishS: 450,
+    grip: 0.98,
+    isWet: false,
+    streetWalls: true,
+    wallName: "Sainte Dévote street wall",
+    hasChainReaction: false,
+    parTimeMs: 7650,
+    brakingZoneStartS: 140,
+    brakingZoneEndS: 205,
+    apexS: 235,
+    curvatureFn: (s) => 0.0168 * smoothBump(s, 235, 58) - 0.006 * smoothBump(s, 330, 50),
+    halfWidthFn: (s) => 9.6 - 0.9 * smoothBump(s, 240, 80),
+  },
+  {
+    id: "suzuka-esses",
+    order: 4,
+    countryCode: "JPN",
+    name: "Suzuka Esses",
+    subtitle: "High-speed flowing left-right-left S-curve weave",
+    finishS: 480,
+    grip: 1.02,
+    isWet: false,
+    streetWalls: false,
+    hasChainReaction: false,
+    parTimeMs: 7900,
+    brakingZoneStartS: 150,
+    brakingZoneEndS: 200,
+    apexS: 220,
+    curvatureFn: (s) =>
+      -0.011 * smoothBump(s, 195, 48) +
+      0.0125 * smoothBump(s, 275, 48) -
+      0.011 * smoothBump(s, 355, 48),
+    halfWidthFn: (s) => 10.5 - 0.8 * smoothBump(s, 275, 110),
+  },
+  {
+    id: "interlagos-senna-s",
+    order: 5,
+    countryCode: "BRA",
+    name: "Interlagos Senna S",
+    subtitle: "Downhill left-right-left braking plunge with mid-pack chaos",
+    finishS: 465,
+    grip: 0.98,
+    isWet: false,
+    streetWalls: false,
+    hasChainReaction: true,
+    parTimeMs: 7800,
+    brakingZoneStartS: 145,
+    brakingZoneEndS: 215,
+    apexS: 235,
+    curvatureFn: (s) =>
+      -0.015 * smoothBump(s, 225, 52) +
+      0.0145 * smoothBump(s, 315, 54) -
+      0.008 * smoothBump(s, 395, 42),
+    halfWidthFn: (s) => 10.6 - 1.2 * smoothBump(s, 265, 85),
+  },
+  {
+    id: "singapore-wet",
+    order: 6,
+    countryCode: "SGP",
+    name: "Singapore Wet Night",
+    subtitle: "Wet tarmac sheen, longer braking, slick spinout arcs",
+    finishS: 465,
+    grip: 0.84,
+    isWet: true,
+    streetWalls: false,
+    hasChainReaction: false,
+    parTimeMs: 8050,
+    brakingZoneStartS: 140,
+    brakingZoneEndS: 215,
+    apexS: 245,
+    curvatureFn: (s) => -0.0135 * smoothBump(s, 225, 56) + 0.0152 * smoothBump(s, 325, 58),
+    halfWidthFn: (s) => 10.8 - 1.2 * smoothBump(s, 275, 95),
+  },
+  {
+    id: "baku-castle",
+    order: 7,
+    countryCode: "AZE",
+    name: "Baku Castle Squeeze",
+    subtitle: "Ultra-narrow concrete canyon squeezing into a sharp left-right",
+    finishS: 460,
+    grip: 0.97,
+    isWet: false,
+    streetWalls: true,
+    wallName: "Baku Castle concrete wall",
+    hasChainReaction: true,
+    parTimeMs: 7750,
+    brakingZoneStartS: 150,
+    brakingZoneEndS: 220,
+    apexS: 245,
+    curvatureFn: (s) => -0.0155 * smoothBump(s, 240, 52) + 0.013 * smoothBump(s, 330, 50),
+    halfWidthFn: (s) => 9.8 - 1.3 * smoothBump(s, 250, 75),
+  },
+  {
+    id: "silverstone-maggotts",
+    order: 8,
+    countryCode: "GBR",
+    name: "Silverstone Maggotts",
+    subtitle: "Blistering high-speed sweeping double apex at full commit",
+    finishS: 490,
+    grip: 1.03,
+    isWet: false,
+    streetWalls: false,
+    hasChainReaction: false,
+    parTimeMs: 8000,
+    brakingZoneStartS: 170,
+    brakingZoneEndS: 225,
+    apexS: 255,
+    curvatureFn: (s) => -0.0115 * smoothBump(s, 235, 62) + 0.013 * smoothBump(s, 335, 62),
+    halfWidthFn: (s) => 11.0 - 0.9 * smoothBump(s, 285, 100),
+  },
+  {
+    id: "red-bull-crest",
+    order: 9,
+    countryCode: "AUT",
+    name: "Red Bull Ring Crest",
+    subtitle: "Uphill braking compression with an outside oil patch at the exit",
+    finishS: 465,
+    grip: 0.99,
+    isWet: false,
+    streetWalls: false,
+    oilPatch: { startS: 265, endS: 335, dCenter: -4.2, halfWidth: 3.1 },
+    hasChainReaction: false,
+    parTimeMs: 7800,
+    brakingZoneStartS: 155,
+    brakingZoneEndS: 225,
+    apexS: 250,
+    curvatureFn: (s) => 0.0165 * smoothBump(s, 250, 62),
+    halfWidthFn: (s) => 10.7 - 1.1 * smoothBump(s, 255, 80),
+  },
+  {
+    id: "cota-climb",
+    order: 10,
+    countryCode: "USA",
+    name: "COTA Blind Climb",
+    subtitle: "Wide entry funnel narrowing sharply into a blind uphill left apex",
+    finishS: 465,
+    grip: 0.99,
+    isWet: false,
+    streetWalls: false,
+    hasChainReaction: true,
+    parTimeMs: 7850,
+    brakingZoneStartS: 150,
+    brakingZoneEndS: 215,
+    apexS: 248,
+    curvatureFn: (s) => -0.018 * smoothBump(s, 252, 76),
+    halfWidthFn: (s) => 10.5 + 2.0 * smoothBump(s, 175, 48) - 1.8 * smoothBump(s, 265, 65),
+  },
+  {
+    id: "yas-marina-hairpin",
+    order: 11,
+    countryCode: "ARE",
+    name: "Yas Marina Hairpin",
+    subtitle: "Heavy late-braking night hairpin under stadium floodlights",
+    finishS: 460,
+    grip: 1.0,
+    isWet: false,
+    streetWalls: false,
+    oilPatch: { startS: 290, endS: 350, dCenter: 4.0, halfWidth: 2.8 },
+    hasChainReaction: false,
+    parTimeMs: 7800,
+    brakingZoneStartS: 150,
+    brakingZoneEndS: 220,
+    apexS: 255,
+    curvatureFn: (s) => -0.0175 * smoothBump(s, 255, 80) + 0.008 * smoothBump(s, 360, 48),
+    halfWidthFn: (s) => 10.6 - 1.3 * smoothBump(s, 260, 80),
+  },
+  {
+    id: "las-vegas-strip",
+    order: 12,
+    countryCode: "USA",
+    name: "Las Vegas Strip",
+    subtitle: "260+ km/h neon straight into a late 90° street-wall chicane",
+    finishS: 485,
+    grip: 0.96,
+    isWet: false,
+    streetWalls: true,
+    wallName: "Las Vegas Strip street wall",
+    hasChainReaction: true,
+    parTimeMs: 8000,
+    brakingZoneStartS: 195,
+    brakingZoneEndS: 260,
+    apexS: 285,
+    curvatureFn: (s) => -0.0165 * smoothBump(s, 285, 50) + 0.0155 * smoothBump(s, 365, 52),
+    halfWidthFn: (s) => 10.2 - 1.1 * smoothBump(s, 315, 75),
+  },
 ];
 
-export function getTrack(id: TrackId): TrackDef {
-  return TRACK_CACHE[id];
+const TRACK_CACHE: Record<TrackId, TrackDef> = Object.fromEntries(
+  BLUEPRINTS.map((bp) => [bp.id, buildTrack(bp)])
+) as Record<TrackId, TrackDef>;
+
+export const CHAMPIONSHIP_TRACK_IDS: TrackId[] = BLUEPRINTS.map((b) => b.id);
+
+// Alias for legacy callers
+export const PRACTICE_TRACK_IDS: TrackId[] = CHAMPIONSHIP_TRACK_IDS;
+
+const LEGACY_TRACK_MAP: Record<string, TrackId> = {
+  "hairpin-squeeze": "spa-la-source",
+  "rainy-chicane": "singapore-wet",
+};
+
+export function normalizeTrackId(id: string): TrackId {
+  if (id in TRACK_CACHE) return id as TrackId;
+  if (id in LEGACY_TRACK_MAP) return LEGACY_TRACK_MAP[id];
+  return "monza-t1";
+}
+
+export function getTrack(id: TrackId | string): TrackDef {
+  return TRACK_CACHE[normalizeTrackId(id)];
 }
 
 export function sampleTrack(track: TrackDef, s: number): TrackSample {
@@ -194,8 +407,8 @@ export function getDailyMode(dateStr: string): GameMode {
   const [y, m, d] = dateStr.split("-").map(Number);
   const utc = Date.UTC(y, (m || 1) - 1, d || 1);
   const dayNumber = Math.max(1, Math.floor((utc - EPOCH_UTC) / 86400000) + 1);
-  const trackIdx = hashString(`turn-one-track-${dateStr}`) % PRACTICE_TRACK_IDS.length;
-  const trackId = PRACTICE_TRACK_IDS[trackIdx];
+  const trackIdx = hashString(`turn-one-track-${dateStr}`) % CHAMPIONSHIP_TRACK_IDS.length;
+  const trackId = CHAMPIONSHIP_TRACK_IDS[trackIdx];
   return {
     kind: "daily",
     dateStr,
@@ -205,12 +418,13 @@ export function getDailyMode(dateStr: string): GameMode {
   };
 }
 
-export function getPracticeMode(trackId: TrackId): GameMode {
-  const track = getTrack(trackId);
+export function getPracticeMode(trackId: TrackId | string): GameMode {
+  const normalized = normalizeTrackId(trackId);
+  const track = getTrack(normalized);
   return {
     kind: "practice",
-    trackId,
+    trackId: normalized,
     label: track.name,
-    seed: `practice-${trackId}-v1`,
+    seed: `practice-${normalized}-v1`,
   };
 }

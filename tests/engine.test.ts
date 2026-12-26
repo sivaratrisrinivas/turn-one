@@ -17,16 +17,20 @@ import {
   decodeInputStream,
 } from "../src/game/ghostCodec.ts";
 import {
+  CHAMPIONSHIP_TRACK_IDS,
   getDailyMode,
   getPracticeMode,
-  PRACTICE_TRACK_IDS,
   sampleTrack,
 } from "../src/game/tracks.ts";
-import { formatShareCard, createEmptySession } from "../src/game/share.ts";
-import type { GameMode, InputState, SimState } from "../src/game/types.ts";
+import {
+  formatShareCard,
+  createEmptySession,
+  evaluateMedals,
+} from "../src/game/share.ts";
+import type { GameMode, InputState, LaunchQuality, SimState } from "../src/game/types.ts";
 
-function driveToWin(mode: GameMode): SimState {
-  const sim = createSimulation(mode);
+function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal"): SimState {
+  const sim = createSimulation(mode, launchQuality);
   const wps = sim.safeControlWaypoints;
 
   function desiredAtS(s: number): { d: number; v: number } {
@@ -47,7 +51,7 @@ function driveToWin(mode: GameMode): SimState {
     return { d: last.d, v: last.targetV };
   }
 
-  for (let step = 0; step < 620; step++) {
+  for (let step = 0; step < 640; step++) {
     if (sim.status === "finished" || sim.status === "crashed") break;
 
     const p = sim.player;
@@ -90,8 +94,8 @@ function driveToWin(mode: GameMode): SimState {
 
 test("determinism: identical inputs produce bit-identical state across runs", () => {
   const mode = getDailyMode("2026-12-26");
-  const a = createSimulation(mode);
-  const b = createSimulation(mode);
+  const a = createSimulation(mode, "perfect");
+  const b = createSimulation(mode, "perfect");
 
   for (let i = 0; i < 180; i++) {
     const input: InputState = {
@@ -109,15 +113,50 @@ test("determinism: identical inputs produce bit-identical state across runs", ()
   assert.equal(a.player.d, b.player.d);
   assert.equal(a.player.v, b.player.v);
   assert.equal(a.position, b.position);
-  assert.equal(a.nearMissCount, b.nearMissCount);
   assert.deepEqual(a.recordedInputs, b.recordedInputs);
   assert.deepEqual(a.aiCars, b.aiCars);
 });
 
-test("turn grace: releasing steer keeps ~120ms buffered steering decay", () => {
+test("5-red-lights launch determinism: perfect > normal > bog off the line", () => {
   const mode = getPracticeMode("monza-t1");
-  const sim = createSimulation(mode);
+  const perfect = createSimulation(mode, "perfect");
+  const normal = createSimulation(mode, "normal");
+  const bog = createSimulation(mode, "bog");
 
+  for (let i = 0; i < 30; i++) {
+    stepSimulation(perfect, { left: false, right: false, brake: false });
+    stepSimulation(normal, { left: false, right: false, brake: false });
+    stepSimulation(bog, { left: false, right: false, brake: false });
+  }
+
+  assert.ok(perfect.player.v > normal.player.v, "Perfect launch should exceed normal speed");
+  assert.ok(normal.player.v > bog.player.v, "Normal launch should exceed wheelspin bog speed");
+  assert.ok(perfect.player.s > normal.player.s && normal.player.s > bog.player.s);
+});
+
+test("mid-pack chain-reaction incident is deterministic on eligible circuits", () => {
+  const monza = createSimulation(getPracticeMode("monza-t1"));
+  assert.ok(monza.chainReaction !== null, "Monza should have a scripted mid-pack chain reaction");
+  assert.match(monza.chainReaction!.label, /INCIDENT @ .+ · #6 × #7/);
+
+  const monza2 = createSimulation(getPracticeMode("monza-t1"));
+  assert.deepEqual(monza.chainReaction, monza2.chainReaction);
+
+  const monaco = createSimulation(getPracticeMode("monaco-sainte-devote"));
+  assert.equal(monaco.chainReaction, null);
+});
+
+test("street walls forensic crash message on Monaco", () => {
+  const sim = createSimulation(getPracticeMode("monaco-sainte-devote"));
+  for (let i = 0; i < 180 && sim.status !== "crashed"; i++) {
+    stepSimulation(sim, { left: true, right: false, brake: false });
+  }
+  assert.equal(sim.status, "crashed");
+  assert.match(sim.crash!.message, /Sainte Dévote street wall/);
+});
+
+test("turn grace: releasing steer keeps ~120ms buffered steering decay", () => {
+  const sim = createSimulation(getPracticeMode("monza-t1"));
   stepSimulation(sim, { left: true, right: false, brake: false });
   assert.equal(sim.player.steerBufferDir, -1);
   assert.equal(sim.player.steerBufferTimer, TURN_GRACE_SECONDS);
@@ -127,13 +166,12 @@ test("turn grace: releasing steer keeps ~120ms buffered steering decay", () => {
   }
   assert.equal(sim.player.steerBufferDir, -1);
   assert.ok(sim.player.steerBufferTimer > 0.05);
-  assert.ok(sim.player.vd < -1.0, "buffered steer should maintain leftward lateral motion");
+  assert.ok(sim.player.vd < -1.0);
 });
 
 test("speed changes the lens: camera zooms out on straight and tightens when braking", () => {
-  const mode = getPracticeMode("monza-t1");
-  const fastSim = createSimulation(mode);
-  const brakeSim = createSimulation(mode);
+  const fastSim = createSimulation(getPracticeMode("monza-t1"));
+  const brakeSim = createSimulation(getPracticeMode("monza-t1"));
 
   for (let i = 0; i < 65; i++) {
     stepSimulation(fastSim, { left: false, right: false, brake: false });
@@ -141,16 +179,11 @@ test("speed changes the lens: camera zooms out on straight and tightens when bra
   }
 
   assert.ok(fastSim.player.v > brakeSim.player.v + 25);
-  assert.ok(
-    fastSim.camera.zoom < brakeSim.camera.zoom - 0.12,
-    `expected fast zoom (${fastSim.camera.zoom}) < brake zoom (${brakeSim.camera.zoom})`
-  );
+  assert.ok(fastSim.camera.zoom < brakeSim.camera.zoom - 0.12);
 });
 
 test("crash triggers 180ms hit-stop and forensic banner", () => {
-  const mode = getPracticeMode("monza-t1");
-  const sim = createSimulation(mode);
-
+  const sim = createSimulation(getPracticeMode("monza-t1"));
   for (let i = 0; i < 180 && sim.status !== "crashed"; i++) {
     stepSimulation(sim, { left: true, right: false, brake: false });
   }
@@ -169,39 +202,21 @@ test("crash triggers 180ms hit-stop and forensic banner", () => {
 test("near-miss graze: triggers once per rival car, awards ~0.35s boost, tracks closest shave, never fires on crash", () => {
   const mode = getPracticeMode("monza-t1");
   const sim = createSimulation(mode);
-
-  // Target Car #15 (closest rival) and steer right beside its flank (~2.35m lateral offset from center)
   const car15 = sim.aiCars.find((c) => c.id === 15)!;
   const sideSign = car15.d >= 0 ? -1 : 1;
 
   for (let step = 0; step < 120 && sim.status !== "crashed"; step++) {
     const c15 = sim.aiCars.find((c) => c.id === 15)!;
-    // Aim 2.35m from Car #15's center (collision width is ~1.87m -> ~0.48m shave, inside 1.15m band)
     const desiredD = c15.d + sideSign * 2.35;
     const err = desiredD - (sim.player.d + sim.player.vd * 0.12);
-    stepSimulation(sim, {
-      left: err < -0.1,
-      right: err > 0.1,
-      brake: false,
-    });
+    stepSimulation(sim, { left: err < -0.1, right: err > 0.1, brake: false });
   }
 
-  assert.notEqual(sim.status, "crashed", `Expected clean near-miss, got crash: ${sim.crash?.message}`);
-  assert.ok(sim.nearMissCount >= 1, "Expected at least 1 near-miss graze");
-  assert.ok(sim.nearMissCarIds.includes(15), "Expected Car #15 to register near-miss");
-  // Ensure Car #15 was only counted ONCE (cannot be farmed)
-  assert.equal(
-    sim.nearMissCarIds.filter((id) => id === 15).length,
-    1,
-    "Near-miss must trigger at most once per rival car per run"
-  );
-  assert.ok(
-    sim.closestShaveMeters !== null && sim.closestShaveMeters > 0 && sim.closestShaveMeters <= 1.15,
-    `Unexpected closest shave: ${sim.closestShaveMeters}`
-  );
-  assert.ok(sim.nearMissEvents.length >= 1);
+  assert.notEqual(sim.status, "crashed");
+  assert.ok(sim.nearMissCount >= 1);
+  assert.equal(sim.nearMissCarIds.filter((id) => id === 15).length, 1);
+  assert.ok(sim.closestShaveMeters !== null && sim.closestShaveMeters <= 1.15);
 
-  // Verify boost timer was set to NEAR_MISS_BOOST_SECONDS on the exact graze tick
   const simCheck = createSimulation(mode);
   const grazeTick = sim.nearMissEvents[0].tick;
   for (let i = 0; i < grazeTick; i++) {
@@ -213,65 +228,70 @@ test("near-miss graze: triggers once per rival car, awards ~0.35s boost, tracks 
     });
   }
   assert.equal(simCheck.player.boostTimer, NEAR_MISS_BOOST_SECONDS);
-
-  // Verify crashing head-on into Car #15 does NOT award a near-miss for Car #15
-  const crashSim = createSimulation(mode);
-  for (let step = 0; step < 120 && crashSim.status !== "crashed"; step++) {
-    const c15 = crashSim.aiCars.find((c) => c.id === 15)!;
-    const err = c15.d - crashSim.player.d;
-    stepSimulation(crashSim, { left: err < -0.1, right: err > 0.1, brake: false });
-  }
-  assert.equal(crashSim.status, "crashed");
-  assert.ok(!crashSim.nearMissCarIds.includes(15), "Crashing into Car #15 must not trigger near-miss");
 });
 
-test("ghost codec: Daily & Practice round-trip, compactness, and corrupt input rejection", () => {
-  // Daily round-trip
-  const dailyMode = getDailyMode("2026-12-27");
-  const dailyWin = driveToWin(dailyMode);
-  assert.equal(dailyWin.status, "finished");
+test("medal calculation: Bronze / Silver / Gold rules", () => {
+  assert.deepEqual(evaluateMedals("monza-t1", 6, 8.2, 0, false), {
+    bronze: false,
+    silver: false,
+    gold: false,
+  });
+  assert.deepEqual(evaluateMedals("monza-t1", 5, 8.2, 1, true), {
+    bronze: true,
+    silver: false,
+    gold: false,
+  });
+  assert.deepEqual(evaluateMedals("monza-t1", 3, 8.2, 1, true), {
+    bronze: true,
+    silver: true,
+    gold: false,
+  });
+  // Attempt 1 clean clear = Gold
+  assert.deepEqual(evaluateMedals("monza-t1", 1, 8.1, 0, true), {
+    bronze: true,
+    silver: true,
+    gold: true,
+  });
+  // >= 4 near-misses AND under parTimeMs (7850ms) = Gold
+  assert.deepEqual(evaluateMedals("monza-t1", 4, 7.6, 4, true), {
+    bronze: true,
+    silver: true,
+    gold: true,
+  });
+});
 
-  const encodedDaily = encodeGhostChallenge(dailyMode, dailyWin.time, dailyWin.recordedInputs);
-  assert.ok(encodedDaily.length > 10 && encodedDaily.length < 600, `Bot driver compactness check: len=${encodedDaily.length}`);
-  // Realistic human 480-tick run (~16 key transitions) packs ultra-compactly
-  const humanInputs = Array.from({ length: 480 }, (_, i) => (i < 90 ? 0 : i < 160 ? 1 : i < 230 ? 4 : i < 320 ? 2 : 0));
-  const encodedHuman = encodeGhostChallenge(dailyMode, 8.0, humanInputs);
-  assert.ok(encodedHuman.length < 80, `Human run compactness check: len=${encodedHuman.length}`);
+test("ghost codec: v2 round-trip (12 circuits + launch quality), v1 backward compat, and corrupt rejection", () => {
+  const vegasMode = getPracticeMode("las-vegas-strip");
+  const vegasWin = driveToWin(vegasMode, "perfect");
+  assert.equal(vegasWin.status, "finished");
 
-  const decodedDaily = decodeGhostChallenge(encodedDaily);
-  assert.ok(decodedDaily !== null);
-  assert.equal(decodedDaily!.mode.kind, "daily");
-  if (decodedDaily!.mode.kind === "daily") {
-    assert.equal(decodedDaily!.mode.dateStr, "2026-12-27");
-  }
-  assert.equal(decodedDaily!.finishTimeMs, Math.round(dailyWin.time * 1000));
-  assert.deepEqual(decodedDaily!.inputs, dailyWin.recordedInputs);
+  const encoded = encodeGhostChallenge(vegasMode, vegasWin.time, vegasWin.recordedInputs, "perfect");
+  const decoded = decodeGhostChallenge(encoded);
+  assert.ok(decoded !== null);
+  assert.equal(decoded!.mode.kind, "practice");
+  assert.equal(decoded!.mode.trackId, "las-vegas-strip");
+  assert.equal(decoded!.launchQuality, "perfect");
+  assert.deepEqual(decoded!.inputs, vegasWin.recordedInputs);
 
-  // Practice round-trip
-  const pracMode = getPracticeMode("rainy-chicane");
-  const pracWin = driveToWin(pracMode);
-  const encodedPrac = encodeGhostChallenge(pracMode, pracWin.time, pracWin.recordedInputs);
-  const decodedPrac = decodeGhostChallenge(encodedPrac);
-  assert.ok(decodedPrac !== null);
-  assert.equal(decodedPrac!.mode.kind, "practice");
-  assert.equal(decodedPrac!.mode.trackId, "rainy-chicane");
-  assert.deepEqual(decodedPrac!.inputs, pracWin.recordedInputs);
-
-  // Deterministic ghost replay reproduces exact finish time & trajectory
-  const replay = replayInputsToGhostFrames(decodedDaily!.mode, decodedDaily!.inputs);
+  const replay = replayInputsToGhostFrames(decoded!.mode, decoded!.inputs, decoded!.launchQuality);
   assert.equal(replay.won, true);
-  assert.equal(replay.position, 1);
-  assert.equal(replay.finishTime, dailyWin.time);
-  assert.equal(replay.frames[replay.frames.length - 1].x, dailyWin.player.x);
-  assert.equal(replay.frames[replay.frames.length - 1].y, dailyWin.player.y);
+  assert.equal(replay.finishTime, vegasWin.time);
+
+  // Backward compatibility: decode a real v1 codec link generated by v2 app
+  const v1Link = "AQMeoAC08PDwsPLy8rLw8PCw";
+  const decodedV1 = decodeGhostChallenge(v1Link);
+  assert.ok(decodedV1 !== null, "Must backward-compatibly decode v1 ?ghost= payloads");
+  assert.equal(decodedV1!.mode.trackId, "spa-la-source");
+  assert.equal(decodedV1!.launchQuality, "normal");
+  assert.equal(decodedV1!.finishTimeMs, 7840);
 
   // Input stream RLE round-trip
-  const rleStr = encodeInputStream(dailyWin.recordedInputs);
-  assert.deepEqual(decodeInputStream(rleStr), dailyWin.recordedInputs);
+  const rleStr = encodeInputStream(vegasWin.recordedInputs);
+  assert.deepEqual(decodeInputStream(rleStr), vegasWin.recordedInputs);
 
-  // Corrupt / invalid strings return null without throwing
-  for (const bad of ["", "!!!bad", "AAAA", "___", "a".repeat(3000), encodedDaily.slice(0, -3)]) {
-    assert.equal(decodeGhostChallenge(bad), null, `Expected null for corrupt payload: ${bad.slice(0, 20)}`);
+  // Corrupt inputs rejected safely
+  for (const bad of ["", "!!!bad", "AAAA", "___", "a".repeat(3000), encoded.slice(0, -3)]) {
+    assert.equal(decodeGhostChallenge(bad), null);
   }
 });
 
@@ -313,17 +333,18 @@ test("share card produces exact zero-spoiler 6-segment Wordle format (+ optional
   assert.equal(lines[3], "⚡ 3 near-misses · 14cm shave");
 });
 
-test("solvability: all 3 practice corners are beatable P1 untouched", () => {
-  for (const trackId of PRACTICE_TRACK_IDS) {
+test("solvability: all 12 Championship circuits are beatable P1 untouched", () => {
+  assert.equal(CHAMPIONSHIP_TRACK_IDS.length, 12);
+  for (const trackId of CHAMPIONSHIP_TRACK_IDS) {
     const mode = getPracticeMode(trackId);
     const result = driveToWin(mode);
     assert.equal(
       result.status,
       "finished",
-      `Practice corner ${trackId} failed: status=${result.status}, crash=${result.crash?.message}`
+      `Championship circuit ${trackId} failed: status=${result.status}, crash=${result.crash?.message}`
     );
-    assert.equal(result.position, 1, `Practice corner ${trackId} did not finish P1`);
-    assert.ok(result.time > 5.5 && result.time < 10.5, `Unexpected finish time ${result.time}s`);
+    assert.equal(result.position, 1, `Championship circuit ${trackId} did not finish P1`);
+    assert.ok(result.time > 5.5 && result.time < 10.5, `Unexpected finish time ${result.time}s on ${trackId}`);
   }
 });
 

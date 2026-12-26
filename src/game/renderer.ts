@@ -200,6 +200,58 @@ function drawTrackSurface(ctx: CanvasRenderingContext2D, track: TrackDef): void 
     ctx.restore();
   }
 
+
+  // Concrete street walls (Monaco / Baku / Las Vegas)
+  if (track.streetWalls) {
+    for (const side of [-1, 1] as const) {
+      ctx.beginPath();
+      for (let i = 0; i < samples.length; i += 2) {
+        const s = samples[i];
+        const nx = -Math.sin(s.heading) * side;
+        const ny = Math.cos(s.heading) * side;
+        const x = s.x + nx * (s.halfWidth + 0.85);
+        const y = s.y + ny * (s.halfWidth + 0.85);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      ctx.setLineDash([2.4, 2.4]);
+      ctx.strokeStyle = "rgba(255, 176, 32, 0.72)";
+      ctx.lineWidth = 0.28;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  // Iridescent oil / low-grip patch (Red Bull Ring / Yas Marina)
+  if (track.oilPatch) {
+    const oil = track.oilPatch;
+    const midS = (oil.startS + oil.endS) * 0.5;
+    const lenS = oil.endS - oil.startS;
+    const pt = trackToWorld(track, midS, oil.dCenter);
+    ctx.save();
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(pt.heading);
+    const oilGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, lenS * 0.52);
+    oilGrad.addColorStop(0, "rgba(139, 92, 246, 0.26)");
+    oilGrad.addColorStop(0.45, "rgba(34, 211, 238, 0.18)");
+    oilGrad.addColorStop(0.75, "rgba(251, 191, 36, 0.12)");
+    oilGrad.addColorStop(1, "rgba(18, 21, 27, 0)");
+    ctx.fillStyle = oilGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, lenS * 0.5, oil.halfWidth, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(167, 139, 250, 0.35)";
+    ctx.setLineDash([1.2, 1.2]);
+    ctx.lineWidth = 0.18;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   // Checkered finish gantry line
   const fin = trackToWorld(track, track.finishS, 0);
   const squares = 16;
@@ -702,7 +754,8 @@ export function renderSimulation(
   crashScars: CrashScar[],
   attemptGhosts: GhostReplay[],
   showAttemptGhosts: boolean,
-  challengerGhost: GhostReplay | null
+  challengerGhost: GhostReplay | null,
+  replayWatermark?: { title: string; speedKmh: number; time: number; position: number }
 ): void {
   // Matte carbon-slate surround
   ctx.fillStyle = "#0B0D10";
@@ -737,6 +790,51 @@ export function renderSimulation(
 
   // 4. Burned phosphor-amber telemetry vectors (unlocked on crash)
   drawTelemetryVectors(ctx, state.chalkArrows, unlockedChalkS);
+
+
+  // 4b. Mid-pack chain-reaction telemetry zone (unlocked with chalk) + live impact debris
+  if (state.chainReaction) {
+    const cr = state.chainReaction;
+    if (unlockedChalkS >= cr.triggerS - 25) {
+      ctx.save();
+      ctx.translate(cr.impactX, cr.impactY);
+      ctx.strokeStyle = "rgba(255, 176, 32, 0.78)";
+      ctx.fillStyle = "rgba(255, 176, 32, 0.11)";
+      ctx.setLineDash([0.8, 0.6]);
+      ctx.lineWidth = 0.24;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#FFB020";
+      ctx.font = "bold 1.05px monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(cr.label, 0, -4.6);
+      ctx.restore();
+    }
+
+    const crAge = state.time - cr.triggerTime;
+    if (crAge >= 0 && crAge <= 0.65) {
+      const p = crAge / 0.65;
+      ctx.save();
+      ctx.translate(cr.impactX, cr.impactY);
+      ctx.globalAlpha = 1 - p;
+      for (let i = 0; i < 14; i++) {
+        const ang = (Math.PI * 2 * i) / 14 + p * 0.4;
+        const r0 = 0.4 + p * 1.4;
+        const r1 = 1.6 + p * 4.2;
+        ctx.strokeStyle = i % 3 === 0 ? "#FFFFFF" : i % 3 === 1 ? "#FFB020" : "#FF3B30";
+        ctx.lineWidth = 0.22;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+        ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
 
   // 5. Dynamic headlight cones & ruby brake-light blooms (cast onto dark tarmac)
   for (const car of state.aiCars as AiCarState[]) {
@@ -933,6 +1031,29 @@ export function renderSimulation(
     ctx.lineTo(width - pad, height - pad);
     ctx.lineTo(width - pad, height - pad - arm);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Optional baked-in pit-wall telemetry header for Swarm Replay & 8s WebM Clip Export
+  if (replayWatermark) {
+    ctx.save();
+    ctx.fillStyle = "rgba(11, 13, 16, 0.85)";
+    ctx.fillRect(0, 0, width, 34);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.fillRect(0, 34, width, 1);
+
+    ctx.font = "bold 11px monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#FF5500";
+    ctx.fillText("● TURN ONE REPLAY", 14, 17);
+
+    ctx.fillStyle = "#E8EBF0";
+    ctx.fillText(replayWatermark.title.toUpperCase(), 148, 17);
+
+    const stats = `P${String(replayWatermark.position).padStart(2, "0")}   T+ ${replayWatermark.time.toFixed(2)}s   ${replayWatermark.speedKmh} KPH`;
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#FFB020";
+    ctx.fillText(stats, width - 14, 17);
     ctx.restore();
   }
 }

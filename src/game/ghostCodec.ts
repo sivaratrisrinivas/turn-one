@@ -1,9 +1,20 @@
-import type { GameMode, InputState, TrackId } from "./types.ts";
-import { getDailyMode, getPracticeMode, PRACTICE_TRACK_IDS } from "./tracks.ts";
+import type { GameMode, InputState, LaunchQuality, TrackId } from "./types.ts";
+import { CHAMPIONSHIP_TRACK_IDS, getDailyMode, getPracticeMode } from "./tracks.ts";
 
-const CODEC_VERSION = 1;
+const CODEC_V1 = 1;
+const CODEC_V2 = 2;
 const DATE_EPOCH_UTC = Date.UTC(2020, 0, 1);
 const MAX_TICKS = 1200; // 20 seconds at 60Hz
+
+const V1_TRACK_TABLE: TrackId[] = ["monza-t1", "spa-la-source", "singapore-wet"];
+
+const LAUNCH_TO_CODE: Record<LaunchQuality, number> = {
+  normal: 0,
+  perfect: 1,
+  bog: 2,
+};
+
+const CODE_TO_LAUNCH: LaunchQuality[] = ["normal", "perfect", "bog"];
 
 export function packInput(input: InputState): number {
   let bits = 0;
@@ -114,19 +125,23 @@ function daysToDateStr(days: number): string {
 export interface DecodedGhostChallenge {
   mode: GameMode;
   finishTimeMs: number;
+  launchQuality: LaunchQuality;
   inputs: number[];
 }
 
 export function encodeGhostChallenge(
   mode: GameMode,
   finishTimeSeconds: number,
-  inputs: number[]
+  inputs: number[],
+  launchQuality: LaunchQuality = "normal"
 ): string {
   const clippedInputs = inputs.slice(0, MAX_TICKS);
   const rle = rleEncodeInputs(clippedInputs);
   const isPractice = mode.kind === "practice";
-  const trackIdx = Math.max(0, PRACTICE_TRACK_IDS.indexOf(mode.trackId));
-  const flags = (isPractice ? 1 : 0) | ((trackIdx & 0x07) << 1);
+  const trackIdx = Math.max(0, CHAMPIONSHIP_TRACK_IDS.indexOf(mode.trackId));
+  const launchCode = LAUNCH_TO_CODE[launchQuality] ?? 0;
+  // Byte 1: bit 0 = isPractice, bits 1..4 = trackIdx (0..15), bits 5..6 = launchCode (0..2)
+  const flags = (isPractice ? 1 : 0) | ((trackIdx & 0x0f) << 1) | ((launchCode & 0x03) << 5);
   const finishMs = Math.max(0, Math.min(65535, Math.round(finishTimeSeconds * 1000)));
   const totalTicks = clippedInputs.length;
 
@@ -134,7 +149,7 @@ export function encodeGhostChallenge(
   const buf = new Uint8Array(headerLen + rle.length);
   let offset = 0;
 
-  buf[offset++] = CODEC_VERSION;
+  buf[offset++] = CODEC_V2;
   buf[offset++] = flags;
   buf[offset++] = (finishMs >> 8) & 0xff;
   buf[offset++] = finishMs & 0xff;
@@ -158,12 +173,24 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   let offset = 0;
   const version = bytes[offset++];
-  if (version !== CODEC_VERSION) return null;
+  if (version !== CODEC_V1 && version !== CODEC_V2) return null;
 
   const flags = bytes[offset++];
   const isPractice = (flags & 1) === 1;
-  const trackIdx = (flags >> 1) & 0x07;
-  const trackId: TrackId | undefined = PRACTICE_TRACK_IDS[trackIdx];
+
+  let trackId: TrackId | undefined;
+  let launchQuality: LaunchQuality = "normal";
+
+  if (version === CODEC_V1) {
+    const trackIdx = (flags >> 1) & 0x07;
+    trackId = V1_TRACK_TABLE[trackIdx];
+  } else {
+    const trackIdx = (flags >> 1) & 0x0f;
+    trackId = CHAMPIONSHIP_TRACK_IDS[trackIdx];
+    const launchCode = (flags >> 5) & 0x03;
+    launchQuality = CODE_TO_LAUNCH[launchCode] ?? "normal";
+  }
+
   if (!trackId) return null;
 
   const finishTimeMs = (bytes[offset++] << 8) | bytes[offset++];
@@ -188,6 +215,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
   return {
     mode,
     finishTimeMs,
+    launchQuality,
     inputs,
   };
 }

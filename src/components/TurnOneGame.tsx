@@ -16,26 +16,35 @@ import {
   encodeInputStream,
 } from "@/game/ghostCodec";
 import {
-  PRACTICE_TRACK_IDS,
   getDailyMode,
   getPracticeMode,
   getTodayDateStr,
   getTrack,
 } from "@/game/tracks";
 import {
+  countTotalMedals,
+  createEmptyChampionship,
   createEmptySession,
+  evaluateMedals,
   formatShareCard,
+  loadChampionshipProgress,
   loadSession,
+  recordChampionshipWin,
   saveSession,
 } from "@/game/share";
+import { hashString } from "@/game/prng";
 import { renderSimulation } from "@/game/renderer";
 import { TurnOneAudio } from "@/game/audio";
+import ChampionshipModal from "@/components/ChampionshipModal";
+import SwarmReplayModal from "@/components/SwarmReplayModal";
 import type {
   AttemptRecord,
+  ChampionshipProgress,
   CrashScar,
   GameMode,
   GhostReplay,
   InputState,
+  LaunchQuality,
   SessionState,
   SimState,
   TrackId,
@@ -52,13 +61,10 @@ interface HudSnapshot {
   hitStopActive: boolean;
   nearMissCount: number;
   boostActive: boolean;
+  onOil: boolean;
 }
 
-const MODE_SHORT_LABEL: Record<TrackId, string> = {
-  "monza-t1": "MONZA",
-  "hairpin-squeeze": "HAIRPIN",
-  "rainy-chicane": "RAINY",
-};
+type GantryPhase = "idle" | "counting" | "go";
 
 export default function TurnOneGame() {
   const [dateStr] = useState<string>(() => getTodayDateStr());
@@ -66,11 +72,22 @@ export default function TurnOneGame() {
   const [session, setSession] = useState<SessionState>(() =>
     createEmptySession(getDailyMode(getTodayDateStr()))
   );
+  const [championship, setChampionship] = useState<ChampionshipProgress>(() =>
+    createEmptyChampionship()
+  );
+  const [showTourModal, setShowTourModal] = useState<boolean>(false);
+  const [showSwarmModal, setShowSwarmModal] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
   const [showGhosts, setShowGhosts] = useState<boolean>(true);
   const [copiedCard, setCopiedCard] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [challengerGhost, setChallengerGhost] = useState<GhostReplay | null>(null);
+
+  // 5-Red-Lights F1 Gantry state
+  const [gantryPhase, setGantryPhase] = useState<GantryPhase>("idle");
+  const [lightsLit, setLightsLit] = useState<number>(0);
+  const [launchCallout, setLaunchCallout] = useState<string | null>(null);
+
   const [hud, setHud] = useState<HudSnapshot>({
     status: "ready",
     position: 16,
@@ -82,6 +99,7 @@ export default function TurnOneGame() {
     hitStopActive: false,
     nearMissCount: 0,
     boostActive: false,
+    onOil: false,
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -95,7 +113,21 @@ export default function TurnOneGame() {
   const crashScarsRef = useRef<CrashScar[]>([]);
   const challengerGhostRef = useRef<GhostReplay | null>(null);
 
+  // Gantry refs
+  const gantryTimersRef = useRef<number[]>([]);
+  const gantryPhaseRef = useRef<GantryPhase>("idle");
+  const lightsOutTimestampRef = useRef<number>(0);
+  const jumpedEarlyRef = useRef<boolean>(false);
+
   const track = useMemo(() => getTrack(mode.trackId), [mode.trackId]);
+  const totalMedals = useMemo(() => countTotalMedals(championship), [championship]);
+
+  const clearGantryTimers = useCallback(() => {
+    for (const id of gantryTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    gantryTimersRef.current = [];
+  }, []);
 
   const syncHudFromSim = useCallback((sim: SimState) => {
     setHud({
@@ -109,6 +141,7 @@ export default function TurnOneGame() {
       hitStopActive: sim.hitStopTimer > 0,
       nearMissCount: sim.nearMissCount,
       boostActive: sim.player.boostTimer > 0,
+      onOil: sim.player.onOil,
     });
   }, []);
 
@@ -123,7 +156,11 @@ export default function TurnOneGame() {
       if (!att.won && att.rleInputs) {
         const inputs = decodeInputStream(att.rleInputs);
         if (inputs && inputs.length > 0) {
-          const replay = replayInputsToGhostFrames(activeMode, inputs);
+          const replay = replayInputsToGhostFrames(
+            activeMode,
+            inputs,
+            att.launchQuality ?? "normal"
+          );
           ghosts.push({
             label: `#${att.attemptNumber}`,
             kind: "attempt",
@@ -139,9 +176,11 @@ export default function TurnOneGame() {
     attemptGhostsRef.current = ghosts;
   }, []);
 
-  // Auto-load valid ?ghost=... URL parameter
+  // Load championship progress & ?ghost=... on mount
   useEffect(() => {
     if (typeof window === "undefined") return;
+    setChampionship(loadChampionshipProgress());
+
     try {
       const params = new URLSearchParams(window.location.search);
       const rawGhost = params.get("ghost");
@@ -149,7 +188,11 @@ export default function TurnOneGame() {
       const decoded = decodeGhostChallenge(rawGhost);
       if (!decoded) return;
 
-      const replay = replayInputsToGhostFrames(decoded.mode, decoded.inputs);
+      const replay = replayInputsToGhostFrames(
+        decoded.mode,
+        decoded.inputs,
+        decoded.launchQuality
+      );
       const timeSec = decoded.finishTimeMs > 0 ? decoded.finishTimeMs / 1000 : replay.finishTime;
       const ghost: GhostReplay = {
         label: `${timeSec.toFixed(2)}s`,
@@ -174,6 +217,12 @@ export default function TurnOneGame() {
   }, [challengerGhost]);
 
   useEffect(() => {
+    clearGantryTimers();
+    gantryPhaseRef.current = "idle";
+    setGantryPhase("idle");
+    setLightsLit(0);
+    setLaunchCallout(null);
+
     const loaded = loadSession(mode);
     sessionRef.current = loaded;
     setSession(loaded);
@@ -183,16 +232,18 @@ export default function TurnOneGame() {
     recordedRunRef.current = false;
     setCopiedCard(false);
     setCopiedLink(false);
+    setShowSwarmModal(false);
     syncHudFromSim(fresh);
-  }, [mode, rebuildSessionVisuals, syncHudFromSim]);
+  }, [clearGantryTimers, mode, rebuildSessionVisuals, syncHudFromSim]);
 
   useEffect(() => {
     audioRef.current = new TurnOneAudio();
     return () => {
+      clearGantryTimers();
       audioRef.current?.dispose();
       audioRef.current = null;
     };
-  }, []);
+  }, [clearGantryTimers]);
 
   const toggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -215,20 +266,105 @@ export default function TurnOneGame() {
   const switchMode = useCallback(
     (nextMode: GameMode) => {
       clearChallenger();
+      setShowTourModal(false);
       setMode(nextMode);
     },
     [clearChallenger]
   );
 
-  const startAttempt = useCallback(() => {
+  const launchRunNow = useCallback(
+    (quality: LaunchQuality) => {
+      clearGantryTimers();
+      gantryPhaseRef.current = "idle";
+      setGantryPhase("idle");
+      setLightsLit(0);
+
+      audioRef.current?.playLightsOut(quality);
+      audioRef.current?.startEngine();
+
+      const sim = createSimulation(mode, quality);
+      sim.status = "running";
+      simRef.current = sim;
+      recordedRunRef.current = false;
+      syncHudFromSim(sim);
+
+      if (quality === "perfect") {
+        setLaunchCallout("PERFECT LAUNCH · +14 KPH");
+        window.setTimeout(() => setLaunchCallout(null), 1300);
+      } else if (quality === "bog") {
+        setLaunchCallout("JUMP START · WHEELSPIN BOG");
+        window.setTimeout(() => setLaunchCallout(null), 1300);
+      } else {
+        setLaunchCallout(null);
+      }
+    },
+    [clearGantryTimers, mode, syncHudFromSim]
+  );
+
+  // Brisk ~0.88s 5-Red-Lights F1 Gantry Sequence
+  const startGantrySequence = useCallback(() => {
     if (sessionRef.current.completed) return;
-    audioRef.current?.startEngine();
-    const sim = createSimulation(mode);
-    sim.status = "running";
-    simRef.current = sim;
+    if (gantryPhaseRef.current !== "idle") return;
+
+    clearGantryTimers();
+    jumpedEarlyRef.current = false;
+    setLaunchCallout(null);
+
+    // Prepare fresh grid view behind the gantry
+    const previewSim = createSimulation(mode, "normal");
+    simRef.current = previewSim;
     recordedRunRef.current = false;
-    syncHudFromSim(sim);
-  }, [mode, syncHudFromSim]);
+    syncHudFromSim(previewSim);
+
+    gantryPhaseRef.current = "counting";
+    setGantryPhase("counting");
+    setLightsLit(1);
+    audioRef.current?.playLightBeep();
+
+    // 5 red LEDs at 130ms cadence (~650ms) + deterministic hold (160-220ms) -> LIGHTS OUT!
+    for (let i = 2; i <= 5; i++) {
+      const tid = window.setTimeout(() => {
+        if (gantryPhaseRef.current !== "counting") return;
+        setLightsLit(i);
+        audioRef.current?.playLightBeep();
+      }, (i - 1) * 130);
+      gantryTimersRef.current.push(tid);
+    }
+
+    const holdOffset = hashString(`${mode.seed}-${sessionRef.current.attempts.length}`) % 65;
+    const lightsOutMs = 4 * 130 + 165 + holdOffset;
+
+    const goTid = window.setTimeout(() => {
+      if (gantryPhaseRef.current !== "counting") return;
+      if (jumpedEarlyRef.current) {
+        launchRunNow("bog");
+        return;
+      }
+      gantryPhaseRef.current = "go";
+      setGantryPhase("go");
+      setLightsLit(0);
+      lightsOutTimestampRef.current = performance.now();
+
+      // Auto-launch as NORMAL after 185ms if player doesn't tap inside the Perfect window
+      const autoTid = window.setTimeout(() => {
+        if (gantryPhaseRef.current === "go") {
+          launchRunNow("normal");
+        }
+      }, 185);
+      gantryTimersRef.current.push(autoTid);
+    }, lightsOutMs);
+    gantryTimersRef.current.push(goTid);
+  }, [clearGantryTimers, launchRunNow, mode, syncHudFromSim]);
+
+  const handleLaunchReaction = useCallback(() => {
+    if (gantryPhaseRef.current === "counting") {
+      jumpedEarlyRef.current = true;
+      launchRunNow("bog");
+    } else if (gantryPhaseRef.current === "go") {
+      const delta = performance.now() - lightsOutTimestampRef.current;
+      launchRunNow(delta <= 185 ? "perfect" : "normal");
+    }
+  }, [launchRunNow]);
 
   const resetPracticeSession = useCallback(() => {
     const empty = createEmptySession(mode);
@@ -241,6 +377,7 @@ export default function TurnOneGame() {
     recordedRunRef.current = false;
     setCopiedCard(false);
     setCopiedLink(false);
+    setShowSwarmModal(false);
     syncHudFromSim(fresh);
   }, [mode, rebuildSessionVisuals, syncHudFromSim]);
 
@@ -276,6 +413,7 @@ export default function TurnOneGame() {
         segmentsReached: computeSegmentsReached(maxS, sim.track.finishS, won),
         crashMessage: sim.crash?.message ?? null,
         rleInputs: encodeInputStream(sim.recordedInputs),
+        launchQuality: sim.launchQuality,
         crashScar,
         nearMissCount: sim.nearMissCount,
         closestShaveMeters: sim.closestShaveMeters,
@@ -301,12 +439,23 @@ export default function TurnOneGame() {
       setSession(nextSession);
       saveSession(mode, nextSession);
       rebuildSessionVisuals(mode, nextSession);
+
+      if (won) {
+        const updatedChamp = recordChampionshipWin(
+          mode.trackId,
+          attemptNum,
+          sim.time,
+          sim.nearMissCount
+        );
+        setChampionship(updatedChamp);
+      }
     },
     [mode, rebuildSessionVisuals]
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showTourModal || showSwarmModal) return;
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key)) {
         e.preventDefault();
       }
@@ -315,22 +464,23 @@ export default function TurnOneGame() {
       if (k === "arrowright" || k === "d") inputRef.current.right = true;
       if (k === "arrowdown" || k === "s") inputRef.current.brake = true;
 
+      // Handle reaction tap during 5-red-lights gantry
+      if (
+        (gantryPhaseRef.current === "counting" || gantryPhaseRef.current === "go") &&
+        (k === " " || k === "arrowup" || k === "w" || k === "enter") &&
+        !e.repeat
+      ) {
+        handleLaunchReaction();
+        return;
+      }
+
       const sim = simRef.current;
       if (
         (k === " " || k === "enter" || k === "r") &&
+        !e.repeat &&
         (sim.status === "ready" || (sim.status === "crashed" && sim.hitStopTimer <= 0))
       ) {
-        startAttempt();
-      } else if (
-        sim.status === "ready" &&
-        (k === "arrowleft" ||
-          k === "arrowright" ||
-          k === "a" ||
-          k === "d" ||
-          k === "arrowup" ||
-          k === "w")
-      ) {
-        startAttempt();
+        startGantrySequence();
       }
     };
 
@@ -347,7 +497,7 @@ export default function TurnOneGame() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [startAttempt]);
+  }, [handleLaunchReaction, showSwarmModal, showTourModal, startGantrySequence]);
 
   useEffect(() => {
     let rafId = 0;
@@ -453,7 +603,12 @@ export default function TurnOneGame() {
     if (!bestShareableAttempt?.rleInputs) return "";
     const inputs = decodeInputStream(bestShareableAttempt.rleInputs);
     if (!inputs || inputs.length === 0) return "";
-    const encoded = encodeGhostChallenge(mode, bestShareableAttempt.time, inputs);
+    const encoded = encodeGhostChallenge(
+      mode,
+      bestShareableAttempt.time,
+      inputs,
+      bestShareableAttempt.launchQuality ?? "normal"
+    );
     const origin =
       typeof window !== "undefined" ? window.location.origin : "https://turn-one-zeta.vercel.app";
     return `${origin}/?ghost=${encoded}`;
@@ -485,6 +640,17 @@ export default function TurnOneGame() {
     [session.attempts]
   );
 
+  const earnedMedals = useMemo(() => {
+    if (!winningAttempt) return null;
+    return evaluateMedals(
+      mode.trackId,
+      winningAttempt.attemptNumber,
+      winningAttempt.time,
+      winningAttempt.nearMissCount ?? 0,
+      true
+    );
+  }, [mode.trackId, winningAttempt]);
+
   const nextAttemptNumber = Math.min(MAX_ATTEMPTS, session.attempts.length + 1);
   const isDriving = hud.status === "running";
   const speedBarsLit = Math.min(10, Math.max(1, Math.round(((hud.speedKmh - 80) / 210) * 10)));
@@ -494,18 +660,14 @@ export default function TurnOneGame() {
     <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
       {/* Razor-Thin Hardware Pit-Wall Telemetry Strip */}
       <header className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0E1116]/95 px-3 py-2 backdrop-blur-md sm:px-5">
-        {/* Left: Instrument Readouts (POS / TIME / KM/H LED Bar) */}
         <div className="flex items-center gap-3 font-mono tabular-nums sm:gap-5">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-[#FF5500] shadow-[0_0_8px_rgba(255,85,0,0.85)]" />
-            <h1 className="text-xs font-bold tracking-[0.2em] text-[#E8EBF0]">
-              TURN ONE
-            </h1>
+            <h1 className="text-xs font-bold tracking-[0.2em] text-[#E8EBF0]">TURN ONE</h1>
           </div>
 
           <div className="h-4 w-px bg-white/10" />
 
-          {/* Mechanical Position Readout */}
           <div className="flex items-baseline gap-1.5">
             <span className="text-[10px] tracking-widest text-slate-500">POS</span>
             <span
@@ -518,18 +680,13 @@ export default function TurnOneGame() {
             </span>
           </div>
 
-          {/* Split Timer */}
           <div className="flex items-baseline gap-1.5">
             <span className="text-[10px] tracking-widest text-slate-500">T+</span>
-            <span
-              data-testid="hud-time"
-              className="text-sm font-semibold text-slate-200"
-            >
+            <span data-testid="hud-time" className="text-sm font-semibold text-slate-200">
               {hud.time.toFixed(2)}s
             </span>
           </div>
 
-          {/* Segmented Live KM/H LED Bar */}
           <div className="hidden items-center gap-2 md:flex">
             <div className="flex items-center gap-[2px]" aria-label="Speed LED meter">
               {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
@@ -585,13 +742,12 @@ export default function TurnOneGame() {
           )}
         </div>
 
-        {/* Right: 6-Segment LED Attempt Strip + Hardware Micro-Switches (subtly dimmed while driving) */}
+        {/* Right: 6-LED Attempt Strip + Compact Hardware Controls */}
         <div
           className={`flex items-center gap-3 transition-opacity duration-300 ${
             isDriving ? "opacity-45 hover:opacity-100" : "opacity-100"
           }`}
         >
-          {/* 6-LED Attempt Indicator */}
           <div className="flex items-center gap-1.5" aria-label="Attempts">
             {[1, 2, 3, 4, 5, 6].map((n) => {
               const rec = session.attempts[n - 1];
@@ -609,12 +765,11 @@ export default function TurnOneGame() {
 
           <div className="hidden h-4 w-px bg-white/10 sm:block" />
 
-          {/* Mode & Hardware Micro-Switches */}
-          <nav aria-label="Track modes" className="flex items-center gap-1 overflow-x-auto font-mono">
+          <nav aria-label="Track modes" className="flex items-center gap-1 font-mono">
             <button
               type="button"
               onClick={() => switchMode(getDailyMode(dateStr))}
-              className={`rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
+              className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
                 mode.kind === "daily"
                   ? "border-[#FF5500] bg-[#FF5500] text-[#0B0D10]"
                   : "border-white/10 bg-[#141820] text-slate-400 hover:border-white/20 hover:text-slate-200"
@@ -622,23 +777,19 @@ export default function TurnOneGame() {
             >
               DAILY
             </button>
-            {PRACTICE_TRACK_IDS.map((id: TrackId) => {
-              const active = mode.kind === "practice" && mode.trackId === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => switchMode(getPracticeMode(id))}
-                  className={`whitespace-nowrap rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
-                    active
-                      ? "border-[#FF5500] bg-[#FF5500] text-[#0B0D10]"
-                      : "border-white/10 bg-[#141820] text-slate-400 hover:border-white/20 hover:text-slate-200"
-                  }`}
-                >
-                  {MODE_SHORT_LABEL[id]}
-                </button>
-              );
-            })}
+
+            <button
+              type="button"
+              data-testid="tour-btn"
+              onClick={() => setShowTourModal(true)}
+              className={`whitespace-nowrap rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
+                mode.kind === "practice"
+                  ? "border-[#FFB020] bg-[#FFB020]/15 text-[#FFB020]"
+                  : "border-white/10 bg-[#141820] text-slate-300 hover:border-white/25 hover:text-white"
+              }`}
+            >
+              TOUR ({totalMedals}/36)
+            </button>
 
             <button
               type="button"
@@ -682,7 +833,7 @@ export default function TurnOneGame() {
           className="block h-full w-full touch-none"
         />
 
-        {/* Subtle Sector Progress Rail along Top Edge of Canvas */}
+        {/* Subtle Sector Progress Rail */}
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px] bg-white/[0.05]">
           <div
             className="h-full bg-[#FFB020] shadow-[0_0_8px_rgba(255,176,32,0.8)] transition-[width] duration-75"
@@ -690,7 +841,61 @@ export default function TurnOneGame() {
           />
         </div>
 
-        {/* Burned Phosphor Telemetry Legend (once chalk unlocked) */}
+        {/* Launch Quality Micro-Callout */}
+        {launchCallout && (
+          <div className="pointer-events-none absolute inset-x-0 top-6 z-20 flex justify-center">
+            <span
+              data-testid="launch-callout"
+              className={`rounded border px-3 py-1 font-mono text-xs font-bold tracking-[0.18em] shadow-lg backdrop-blur ${
+                launchCallout.includes("PERFECT")
+                  ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                  : "border-[#FF3B30]/60 bg-[#FF3B30]/20 text-[#FF3B30]"
+              }`}
+            >
+              {launchCallout}
+            </span>
+          </div>
+        )}
+
+        {/* 5-Red-Lights F1 Gantry Overlay */}
+        {gantryPhase !== "idle" && (
+          <div
+            data-testid="f1-gantry"
+            onPointerDown={handleLaunchReaction}
+            className="absolute inset-x-0 top-10 z-30 flex flex-col items-center px-4"
+          >
+            <div className="rounded-lg border border-white/15 bg-[#0E1116]/95 px-6 py-4 shadow-[0_24px_80px_rgba(0,0,0,0.9)] backdrop-blur-md">
+              <div className="flex items-center gap-3">
+                {[1, 2, 3, 4, 5].map((pod) => {
+                  const lit = gantryPhase === "counting" && pod <= lightsLit;
+                  return (
+                    <div
+                      key={pod}
+                      className="flex h-10 w-10 items-center justify-center rounded border border-white/10 bg-[#080A0D]"
+                    >
+                      <span
+                        className={`h-6 w-6 rounded-full transition-all duration-75 ${
+                          lit
+                            ? "bg-[#FF2A3B] shadow-[0_0_18px_rgba(255,42,59,0.95)]"
+                            : gantryPhase === "go"
+                            ? "bg-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.95)]"
+                            : "bg-white/[0.06]"
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="mt-2.5 text-center font-mono text-[10px] font-bold tracking-[0.2em] text-slate-400">
+                {gantryPhase === "go"
+                  ? "LIGHTS OUT · TAP SPACE / ↑ NOW!"
+                  : "HOLD FOR LIGHTS OUT..."}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Telemetry Legend */}
         {session.unlockedChalkS > 0 && hud.status === "running" && (
           <div className="pointer-events-none absolute top-3 left-3 hidden rounded border border-white/[0.08] bg-[#0E1116]/85 px-2.5 py-1.5 font-mono text-[10px] tracking-wider text-slate-300 backdrop-blur sm:block">
             <div className="mb-1 text-[9px] uppercase tracking-[0.18em] text-[#FFB020]">
@@ -705,13 +910,13 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {/* Minimal Hardware Pit-Wall Launch Card */}
-        {hud.status === "ready" && !session.completed && (
+        {/* Launch Card */}
+        {hud.status === "ready" && gantryPhase === "idle" && !session.completed && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0D10]/50 p-4 backdrop-blur-[1.5px]">
             <div className="w-full max-w-md rounded-lg border border-white/[0.12] bg-[#0E1116]/95 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
                 <span className="text-[#FFB020]">
-                  RUN 0{nextAttemptNumber} / 0{MAX_ATTEMPTS}
+                  RUN 0{nextAttemptNumber} / 0{MAX_ATTEMPTS} · {track.countryCode}
                 </span>
                 <span className="text-slate-400">
                   {challengerGhost
@@ -722,22 +927,43 @@ export default function TurnOneGame() {
                 </span>
               </div>
 
-              <h2 className="mt-4 text-2xl font-bold tracking-tight text-white">
-                {track.name}
-              </h2>
+              <h2 className="mt-4 text-2xl font-bold tracking-tight text-white">{track.name}</h2>
               <p className="mt-1 text-sm text-slate-400">{track.subtitle}</p>
 
-              <p className="mt-4 rounded border border-white/[0.07] bg-[#131720] px-3 py-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
-                Plunge from P16 to P1 untouched. Graze rivals for a slipstream kick. Wrecks etch amber telemetry &amp; scars onto the asphalt.
-              </p>
+              {/* Track Condition Pills */}
+              <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] tracking-wider">
+                <span className="rounded border border-white/10 bg-[#141820] px-2 py-0.5 text-slate-300">
+                  PAR {(track.parTimeMs / 1000).toFixed(2)}S
+                </span>
+                {track.isWet && (
+                  <span className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-sky-300">
+                    WET NIGHT
+                  </span>
+                )}
+                {track.streetWalls && (
+                  <span className="rounded border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-rose-300">
+                    STREET WALLS
+                  </span>
+                )}
+                {track.oilPatch && (
+                  <span className="rounded border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-violet-300">
+                    OIL PATCH
+                  </span>
+                )}
+                {track.hasChainReaction && (
+                  <span className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-amber-300">
+                    CHAIN INCIDENT
+                  </span>
+                )}
+              </div>
 
               <button
                 type="button"
                 data-testid="launch-btn"
-                onClick={startAttempt}
+                onClick={startGantrySequence}
                 className="mt-5 w-full rounded bg-[#FF5500] px-5 py-3 font-mono text-xs font-bold tracking-[0.18em] text-[#0B0D10] shadow-[0_0_24px_rgba(255,85,0,0.3)] transition hover:bg-[#ff6a1f] active:scale-[0.99]"
               >
-                LAUNCH RUN 0{nextAttemptNumber} · SPACE
+                LIGHTS OUT · RUN 0{nextAttemptNumber} (SPACE)
               </button>
 
               <div className="mt-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-slate-500">
@@ -748,8 +974,8 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {/* Razor-Sharp Pit-Wall Radio Forensic Alert Strip */}
-        {hud.status === "crashed" && !session.completed && (
+        {/* Forensic Incident Alert Strip */}
+        {hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
           <div className="absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 sm:bottom-8">
             <div
               data-testid="forensic-banner"
@@ -760,7 +986,8 @@ export default function TurnOneGame() {
                   <div className="flex items-center gap-2 font-mono text-[10px] font-bold tracking-[0.18em] text-[#FF3B30]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B30]" />
                     <span>
-                      INCIDENT · {(hud.crashTime ?? hud.time).toFixed(2)}S · SCAR X{session.attempts.length} LOGGED
+                      INCIDENT · {(hud.crashTime ?? hud.time).toFixed(2)}S · SCAR X
+                      {session.attempts.length} LOGGED
                     </span>
                   </div>
                   <p className="mt-1.5 font-mono text-sm font-semibold uppercase tracking-wide text-white">
@@ -770,7 +997,7 @@ export default function TurnOneGame() {
                 <button
                   type="button"
                   data-testid="next-attempt-btn"
-                  onClick={startAttempt}
+                  onClick={startGantrySequence}
                   className="shrink-0 rounded bg-[#FF5500] px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.15em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
                 >
                   RUN #{nextAttemptNumber} · SPACE
@@ -780,7 +1007,7 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {/* Precision Pit-Wall Telemetry Ticket (Win / Share Modal) */}
+        {/* Precision Pit-Wall Timing Sheet (Win / Share Modal) */}
         {session.completed && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/75 p-4 backdrop-blur-sm">
             <div
@@ -794,11 +1021,30 @@ export default function TurnOneGame() {
                 <span className="text-slate-500">TIMING SHEET</span>
               </div>
 
-              <h2 className="mt-3 text-2xl font-bold tracking-tight text-white">
-                {session.won
-                  ? `Cleared in ${session.attempts.length}/6`
-                  : `Best: P${String(Math.min(...session.attempts.map((a) => a.position))).padStart(2, "0")}`}
-              </h2>
+              <div className="mt-3 flex items-baseline justify-between gap-2">
+                <h2 className="text-2xl font-bold tracking-tight text-white">
+                  {session.won
+                    ? `Cleared in ${session.attempts.length}/6`
+                    : `Best: P${String(Math.min(...session.attempts.map((a) => a.position))).padStart(2, "0")}`}
+                </h2>
+                {earnedMedals && (
+                  <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold">
+                    {earnedMedals.gold ? (
+                      <span className="rounded border border-yellow-400/50 bg-yellow-400/15 px-2 py-0.5 text-yellow-300">
+                        🥇 GOLD
+                      </span>
+                    ) : earnedMedals.silver ? (
+                      <span className="rounded border border-slate-300/40 bg-slate-200/15 px-2 py-0.5 text-slate-200">
+                        🥈 SILVER
+                      </span>
+                    ) : (
+                      <span className="rounded border border-amber-600/50 bg-amber-600/15 px-2 py-0.5 text-amber-400">
+                        🥉 BRONZE
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {winningAttempt && (
                 <div
@@ -828,13 +1074,19 @@ export default function TurnOneGame() {
                 {shareText}
               </pre>
 
-              {session.attempts[session.attempts.length - 1]?.crashMessage && !session.won && (
-                <p className="mt-2.5 font-mono text-[11px] text-[#FF3B30]">
-                  LAST INCIDENT: {session.attempts[session.attempts.length - 1].crashMessage}
-                </p>
+              {/* Prominent Swarm Replay + 8s Clip Export Button */}
+              {session.attempts.some((a) => a.rleInputs) && (
+                <button
+                  type="button"
+                  data-testid="open-swarm-btn"
+                  onClick={() => setShowSwarmModal(true)}
+                  className="mt-3 w-full rounded border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 font-mono text-[11px] font-bold tracking-[0.14em] text-emerald-300 transition hover:bg-emerald-500/25"
+                >
+                  ▶ WATCH SWARM REPLAY &amp; SAVE 8S CLIP
+                </button>
               )}
 
-              <div className="mt-5 flex flex-wrap gap-2">
+              <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
                   data-testid="copy-share-btn"
@@ -864,10 +1116,10 @@ export default function TurnOneGame() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => switchMode(getPracticeMode("monza-t1"))}
+                    onClick={() => setShowTourModal(true)}
                     className="rounded border border-white/15 bg-[#161a22] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-slate-200 hover:bg-white/10"
                   >
-                    PRACTICE
+                    TOUR
                   </button>
                 )}
               </div>
@@ -876,6 +1128,26 @@ export default function TurnOneGame() {
         )}
       </div>
 
+      {/* 12-Circuit Championship Modal */}
+      {showTourModal && (
+        <ChampionshipModal
+          progress={championship}
+          activeTrackId={mode.trackId}
+          isDailyActive={mode.kind === "daily"}
+          onSelectCircuit={(id) => switchMode(getPracticeMode(id))}
+          onClose={() => setShowTourModal(false)}
+        />
+      )}
+
+      {/* Swarm Replay + 8s Clip Export Modal */}
+      {showSwarmModal && (
+        <SwarmReplayModal
+          mode={mode}
+          session={session}
+          onClose={() => setShowSwarmModal(false)}
+        />
+      )}
+
       {/* Machined Capacitive Mobile Touch Paddles */}
       <div className="z-20 grid grid-cols-3 gap-2 border-t border-white/[0.08] bg-[#0E1116] p-2.5 sm:hidden">
         <button
@@ -883,7 +1155,9 @@ export default function TurnOneGame() {
           aria-label="Steer Left"
           onPointerDown={() => {
             inputRef.current.left = true;
-            if (simRef.current.status === "ready") startAttempt();
+            if (simRef.current.status === "ready" && gantryPhaseRef.current === "idle") {
+              startGantrySequence();
+            }
           }}
           onPointerUp={() => {
             inputRef.current.left = false;
@@ -922,7 +1196,9 @@ export default function TurnOneGame() {
           aria-label="Steer Right"
           onPointerDown={() => {
             inputRef.current.right = true;
-            if (simRef.current.status === "ready") startAttempt();
+            if (simRef.current.status === "ready" && gantryPhaseRef.current === "idle") {
+              startGantrySequence();
+            }
           }}
           onPointerUp={() => {
             inputRef.current.right = false;
