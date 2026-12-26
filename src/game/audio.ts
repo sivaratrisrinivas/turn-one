@@ -1,10 +1,11 @@
-// Web Audio API procedural motorsport synth (zero external audio files)
+// Web Audio API procedural Night Circuit Telemetry synth (zero external audio files)
 
 export class TurnOneAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
   private engineOsc1: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
+  private engineSub: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -55,34 +56,41 @@ export class TurnOneAudio {
 
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
-    filter.frequency.value = 340;
-    filter.Q.value = 2.2;
+    filter.frequency.value = 380;
+    filter.Q.value = 2.8;
 
     const gain = ctx.createGain();
-    gain.gain.value = this.muted ? 0 : 0.045;
+    gain.gain.value = this.muted ? 0 : 0.042;
 
+    // Deeper F1-style twin harmonic + sub engine hum
     const osc1 = ctx.createOscillator();
     osc1.type = "sawtooth";
-    osc1.frequency.value = 95;
+    osc1.frequency.value = 84;
 
     const osc2 = ctx.createOscillator();
     osc2.type = "triangle";
-    osc2.frequency.value = 190;
+    osc2.frequency.value = 168.5;
+
+    const sub = ctx.createOscillator();
+    sub.type = "sine";
+    sub.frequency.value = 42;
 
     osc1.connect(filter);
     osc2.connect(filter);
+    sub.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
 
     osc1.start();
     osc2.start();
+    sub.start();
 
     this.engineOsc1 = osc1;
     this.engineOsc2 = osc2;
+    this.engineSub = sub;
     this.engineFilter = filter;
     this.engineGain = gain;
 
-    // Continuous tire screech channel (gain modulated by braking/spin)
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -90,8 +98,8 @@ export class TurnOneAudio {
 
       const bp = ctx.createBiquadFilter();
       bp.type = "bandpass";
-      bp.frequency.value = 1450;
-      bp.Q.value = 6.5;
+      bp.frequency.value = 1520;
+      bp.Q.value = 7.0;
 
       const sg = ctx.createGain();
       sg.gain.value = 0;
@@ -107,7 +115,14 @@ export class TurnOneAudio {
   }
 
   public updateEngine(speedMs: number, braking: boolean, active: boolean): void {
-    if (!this.ctx || !this.engineOsc1 || !this.engineOsc2 || !this.engineGain || !this.engineFilter) {
+    if (
+      !this.ctx ||
+      !this.engineOsc1 ||
+      !this.engineOsc2 ||
+      !this.engineSub ||
+      !this.engineGain ||
+      !this.engineFilter
+    ) {
       return;
     }
     const now = this.ctx.currentTime;
@@ -117,16 +132,17 @@ export class TurnOneAudio {
       return;
     }
 
-    const norm = Math.max(0, Math.min(1, (speedMs - 24) / 50));
-    const baseFreq = 72 + norm * 115;
-    this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.04);
-    this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.01, now, 0.04);
-    this.engineFilter.frequency.setTargetAtTime(260 + norm * 620, now, 0.05);
-    this.engineGain.gain.setTargetAtTime(0.042 + norm * 0.02, now, 0.05);
+    const norm = Math.max(0, Math.min(1.15, (speedMs - 24) / 50));
+    const baseFreq = 68 + norm * 124;
+    this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.035);
+    this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.008, now, 0.035);
+    this.engineSub.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.04);
+    this.engineFilter.frequency.setTargetAtTime(240 + norm * 740, now, 0.045);
+    this.engineGain.gain.setTargetAtTime(0.038 + norm * 0.022, now, 0.045);
 
     if (this.screechGain) {
-      const screechLevel = braking && speedMs > 30 ? 0.045 : 0;
-      this.screechGain.gain.setTargetAtTime(screechLevel, now, 0.04);
+      const screechLevel = braking && speedMs > 30 ? 0.042 : 0;
+      this.screechGain.gain.setTargetAtTime(screechLevel, now, 0.035);
     }
   }
 
@@ -135,7 +151,6 @@ export class TurnOneAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    // Rising harmonic chime as you climb from P15 -> P1
     const step = Math.max(0, Math.min(14, 15 - newPosition));
     const scale = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 36];
     const semitones = scale[step] ?? 12;
@@ -145,34 +160,56 @@ export class TurnOneAudio {
     const osc = ctx.createOscillator();
     osc.type = "triangle";
     osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.03, now + 0.11);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.02, now + 0.09);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.075, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+    gain.gain.linearRampToValueAtTime(0.065, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.17);
+    osc.stop(now + 0.15);
   }
-
 
   public playNearMiss(streak: number): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
-
-    // Rising-pitch semitone chime for consecutive near-miss streaks
-    const semitones = Math.min(18, Math.max(0, streak - 1));
-    const baseFreq = 523.25 * Math.pow(2, semitones / 12); // C5 rising 1 semitone per graze
     const now = ctx.currentTime;
+
+    // 1. Tight Doppler air-whoosh (swept bandpass noise)
+    if (this.noiseBuffer) {
+      const whoosh = ctx.createBufferSource();
+      whoosh.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(2200, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.16);
+      bp.Q.value = 2.4;
+
+      const wGain = ctx.createGain();
+      wGain.gain.setValueAtTime(0.001, now);
+      wGain.gain.linearRampToValueAtTime(0.11, now + 0.025);
+      wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+
+      whoosh.connect(bp);
+      bp.connect(wGain);
+      wGain.connect(ctx.destination);
+      whoosh.start(now);
+      whoosh.stop(now + 0.18);
+    }
+
+    // 2. Rising-pitch precision synth ping (1 semitone per consecutive graze)
+    const semitones = Math.min(18, Math.max(0, streak - 1));
+    const baseFreq = 587.33 * Math.pow(2, semitones / 12); // D5 rising 1 semitone
 
     const osc1 = ctx.createOscillator();
     osc1.type = "sine";
     osc1.frequency.setValueAtTime(baseFreq, now);
-    osc1.frequency.exponentialRampToValueAtTime(baseFreq * 1.12, now + 0.09);
+    osc1.frequency.exponentialRampToValueAtTime(baseFreq * 1.06, now + 0.08);
 
     const osc2 = ctx.createOscillator();
     osc2.type = "triangle";
@@ -180,8 +217,8 @@ export class TurnOneAudio {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.095, now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.19);
 
     osc1.connect(gain);
     osc2.connect(gain);
@@ -189,8 +226,8 @@ export class TurnOneAudio {
 
     osc1.start(now);
     osc2.start(now);
-    osc1.stop(now + 0.19);
-    osc2.stop(now + 0.19);
+    osc1.stop(now + 0.2);
+    osc2.stop(now + 0.2);
   }
 
   public playCrash(): void {
@@ -199,14 +236,34 @@ export class TurnOneAudio {
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Low thud
+    // 1. Crisp optical camera shutter click (18ms high-pass transient snap)
+    if (this.noiseBuffer) {
+      const clickSrc = ctx.createBufferSource();
+      clickSrc.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(3400, now);
+
+      const cGain = ctx.createGain();
+      cGain.gain.setValueAtTime(0.24, now);
+      cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.022);
+
+      clickSrc.connect(hp);
+      hp.connect(cGain);
+      cGain.connect(ctx.destination);
+      clickSrc.start(now);
+      clickSrc.stop(now + 0.025);
+    }
+
+    // 2. Deep chassis impact thud
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+    osc.frequency.setValueAtTime(135, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.22);
 
     const thudGain = ctx.createGain();
-    thudGain.gain.setValueAtTime(0.22, now);
+    thudGain.gain.setValueAtTime(0.21, now);
     thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
 
     osc.connect(thudGain);
@@ -214,26 +271,26 @@ export class TurnOneAudio {
     osc.start(now);
     osc.stop(now + 0.26);
 
-    // Metallic crunch noise burst
+    // 3. Metallic carbon crunch burst
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
 
       const filter = ctx.createBiquadFilter();
       filter.type = "bandpass";
-      filter.frequency.setValueAtTime(900, now);
-      filter.frequency.exponentialRampToValueAtTime(320, now + 0.28);
-      filter.Q.value = 1.4;
+      filter.frequency.setValueAtTime(980, now);
+      filter.frequency.exponentialRampToValueAtTime(280, now + 0.26);
+      filter.Q.value = 1.6;
 
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.18, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      nGain.gain.setValueAtTime(0.16, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
 
       src.connect(filter);
       filter.connect(nGain);
       nGain.connect(ctx.destination);
       src.start(now);
-      src.stop(now + 0.32);
+      src.stop(now + 0.3);
     }
   }
 
@@ -242,16 +299,16 @@ export class TurnOneAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5 E5 G5 C6
+    const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
-      const t0 = now + idx * 0.055;
+      const t0 = now + idx * 0.05;
       const osc = ctx.createOscillator();
       osc.type = "triangle";
       osc.frequency.setValueAtTime(freq, t0);
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.02);
+      gain.gain.linearRampToValueAtTime(0.085, t0 + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.42);
 
       osc.connect(gain);
@@ -265,6 +322,7 @@ export class TurnOneAudio {
     try {
       this.engineOsc1?.stop();
       this.engineOsc2?.stop();
+      this.engineSub?.stop();
       this.screechSource?.stop();
       this.ctx?.close();
     } catch {
@@ -272,6 +330,7 @@ export class TurnOneAudio {
     }
     this.engineOsc1 = null;
     this.engineOsc2 = null;
+    this.engineSub = null;
     this.screechSource = null;
     this.ctx = null;
   }

@@ -48,10 +48,17 @@ interface HudSnapshot {
   time: number;
   progress: number;
   crashMessage: string | null;
+  crashTime: number | null;
   hitStopActive: boolean;
   nearMissCount: number;
   boostActive: boolean;
 }
+
+const MODE_SHORT_LABEL: Record<TrackId, string> = {
+  "monza-t1": "MONZA",
+  "hairpin-squeeze": "HAIRPIN",
+  "rainy-chicane": "RAINY",
+};
 
 export default function TurnOneGame() {
   const [dateStr] = useState<string>(() => getTodayDateStr());
@@ -71,6 +78,7 @@ export default function TurnOneGame() {
     time: 0,
     progress: 0,
     crashMessage: null,
+    crashTime: null,
     hitStopActive: false,
     nearMissCount: 0,
     boostActive: false,
@@ -97,13 +105,13 @@ export default function TurnOneGame() {
       time: sim.time,
       progress: Math.max(0, Math.min(1, sim.player.s / sim.track.finishS)),
       crashMessage: sim.crash?.message ?? null,
+      crashTime: sim.crash?.time ?? null,
       hitStopActive: sim.hitStopTimer > 0,
       nearMissCount: sim.nearMissCount,
       boostActive: sim.player.boostTimer > 0,
     });
   }, []);
 
-  // Build attempt ghost pack & crash scars whenever session or mode updates
   const rebuildSessionVisuals = useCallback((activeMode: GameMode, sess: SessionState) => {
     const scars: CrashScar[] = [];
     const ghosts: GhostReplay[] = [];
@@ -131,7 +139,7 @@ export default function TurnOneGame() {
     attemptGhostsRef.current = ghosts;
   }, []);
 
-  // Check ?ghost=... URL parameter on initial mount
+  // Auto-load valid ?ghost=... URL parameter
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -139,7 +147,7 @@ export default function TurnOneGame() {
       const rawGhost = params.get("ghost");
       if (!rawGhost) return;
       const decoded = decodeGhostChallenge(rawGhost);
-      if (!decoded) return; // Gracefully ignore invalid/corrupt params
+      if (!decoded) return;
 
       const replay = replayInputsToGhostFrames(decoded.mode, decoded.inputs);
       const timeSec = decoded.finishTimeMs > 0 ? decoded.finishTimeMs / 1000 : replay.finishTime;
@@ -157,7 +165,6 @@ export default function TurnOneGame() {
     }
   }, []);
 
-  // Keep refs in sync
   useEffect(() => {
     showGhostsRef.current = showGhosts;
   }, [showGhosts]);
@@ -166,7 +173,6 @@ export default function TurnOneGame() {
     challengerGhostRef.current = challengerGhost;
   }, [challengerGhost]);
 
-  // Load persisted session when mode changes
   useEffect(() => {
     const loaded = loadSession(mode);
     sessionRef.current = loaded;
@@ -180,7 +186,6 @@ export default function TurnOneGame() {
     syncHudFromSim(fresh);
   }, [mode, rebuildSessionVisuals, syncHudFromSim]);
 
-  // Audio lifecycle
   useEffect(() => {
     audioRef.current = new TurnOneAudio();
     return () => {
@@ -300,7 +305,6 @@ export default function TurnOneGame() {
     [mode, rebuildSessionVisuals]
   );
 
-  // Keyboard controls
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key)) {
@@ -345,7 +349,6 @@ export default function TurnOneGame() {
     };
   }, [startAttempt]);
 
-  // Fixed-timestep 60Hz loop + high-DPI Canvas render
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -483,131 +486,98 @@ export default function TurnOneGame() {
   );
 
   const nextAttemptNumber = Math.min(MAX_ATTEMPTS, session.attempts.length + 1);
-  const activeSegments = Math.min(6, Math.floor(hud.progress * 6));
+  const isDriving = hud.status === "running";
+  const speedBarsLit = Math.min(10, Math.max(1, Math.round(((hud.speedKmh - 80) / 210) * 10)));
+  const formattedPos = `P${String(hud.position).padStart(2, "0")}`;
 
   return (
-    <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0d0f13] text-slate-100 select-none">
-      {/* Top Bar */}
-      <header className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#11141a]/95 px-3 py-2 backdrop-blur sm:px-5">
-        <div className="flex items-center gap-3">
+    <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
+      {/* Razor-Thin Hardware Pit-Wall Telemetry Strip */}
+      <header className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0E1116]/95 px-3 py-2 backdrop-blur-md sm:px-5">
+        {/* Left: Instrument Readouts (POS / TIME / KM/H LED Bar) */}
+        <div className="flex items-center gap-3 font-mono tabular-nums sm:gap-5">
           <div className="flex items-center gap-2">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-lime-400" />
-            <h1 className="font-mono text-sm font-bold tracking-wider text-white sm:text-base">
+            <span className="h-2 w-2 rounded-full bg-[#FF5500] shadow-[0_0_8px_rgba(255,85,0,0.85)]" />
+            <h1 className="text-xs font-bold tracking-[0.2em] text-[#E8EBF0]">
               TURN ONE
             </h1>
           </div>
-          <span className="hidden rounded bg-white/10 px-2 py-0.5 font-mono text-xs text-slate-300 sm:inline">
-            {mode.kind === "daily"
-              ? `DAILY #${mode.dayNumber} · ${track.name}`
-              : `PRACTICE · ${track.name}`}
-          </span>
-        </div>
 
-        {/* Mode Switcher & Toggles */}
-        <nav aria-label="Track modes" className="flex items-center gap-1 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => switchMode(getDailyMode(dateStr))}
-            className={`rounded px-2.5 py-1 font-mono text-xs font-semibold transition ${
-              mode.kind === "daily"
-                ? "bg-lime-400 text-slate-950"
-                : "bg-white/5 text-slate-300 hover:bg-white/10"
-            }`}
-          >
-            Daily
-          </button>
-          {PRACTICE_TRACK_IDS.map((id: TrackId) => {
-            const t = getTrack(id);
-            const active = mode.kind === "practice" && mode.trackId === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => switchMode(getPracticeMode(id))}
-                className={`whitespace-nowrap rounded px-2.5 py-1 font-mono text-xs font-semibold transition ${
-                  active
-                    ? "bg-lime-400 text-slate-950"
-                    : "bg-white/5 text-slate-300 hover:bg-white/10"
-                }`}
-              >
-                {t.name}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            data-testid="ghosts-toggle-btn"
-            onClick={() => setShowGhosts((g) => !g)}
-            className={`ml-1 whitespace-nowrap rounded px-2.5 py-1 font-mono text-xs transition ${
-              showGhosts
-                ? "bg-white/10 text-lime-300 hover:bg-white/15"
-                : "bg-white/5 text-slate-400 hover:bg-white/10"
-            }`}
-          >
-            Ghosts: {showGhosts ? "ON" : "OFF"}
-          </button>
-          <button
-            type="button"
-            onClick={toggleMute}
-            aria-label={muted ? "Unmute audio" : "Mute audio"}
-            className="rounded bg-white/5 px-2.5 py-1 font-mono text-xs text-slate-300 hover:bg-white/10"
-          >
-            {muted ? "Muted" : "Audio"}
-          </button>
-        </nav>
-      </header>
+          <div className="h-4 w-px bg-white/10" />
 
-      {/* Telemetry HUD Strip */}
-      <div className="z-20 flex items-center justify-between gap-3 border-b border-white/5 bg-[#0f1217]/90 px-3 py-1.5 font-mono text-xs sm:px-5">
-        <div className="flex items-center gap-3 tabular-nums sm:gap-4">
-          <div>
-            <span className="text-slate-500">POS </span>
+          {/* Mechanical Position Readout */}
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[10px] tracking-widest text-slate-500">POS</span>
             <span
               data-testid="hud-position"
-              className={`text-base font-bold ${hud.position === 1 ? "text-lime-400" : "text-white"}`}
+              className={`text-sm font-bold tracking-wider ${
+                hud.position === 1 ? "text-emerald-400" : "text-white"
+              }`}
             >
-              P{hud.position}
+              {formattedPos}
             </span>
           </div>
-          <div>
-            <span className="text-slate-500">SPD </span>
+
+          {/* Split Timer */}
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[10px] tracking-widest text-slate-500">T+</span>
             <span
-              data-testid="hud-speed"
-              className={`font-semibold ${hud.boostActive ? "text-yellow-300" : "text-slate-200"}`}
+              data-testid="hud-time"
+              className="text-sm font-semibold text-slate-200"
             >
-              {hud.speedKmh}
-            </span>
-            <span className="text-slate-500"> km/h</span>
-          </div>
-          <div>
-            <span className="text-slate-500">TIME </span>
-            <span data-testid="hud-time" className="font-semibold text-slate-200">
               {hud.time.toFixed(2)}s
             </span>
           </div>
+
+          {/* Segmented Live KM/H LED Bar */}
+          <div className="hidden items-center gap-2 md:flex">
+            <div className="flex items-center gap-[2px]" aria-label="Speed LED meter">
+              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
+                const lit = idx < speedBarsLit;
+                const ledCol = !lit
+                  ? "bg-white/[0.08]"
+                  : idx >= 8
+                  ? "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.7)]"
+                  : idx >= 5
+                  ? "bg-[#FFB020]"
+                  : "bg-[#E8EBF0]";
+                return <span key={idx} className={`h-3 w-1 rounded-[1px] ${ledCol}`} />;
+              })}
+            </div>
+            <span
+              data-testid="hud-speed"
+              className={`w-14 text-right text-xs font-semibold ${
+                hud.boostActive ? "text-yellow-300" : "text-slate-300"
+              }`}
+            >
+              {hud.speedKmh} <span className="text-[10px] text-slate-500">KPH</span>
+            </span>
+          </div>
+
           {hud.nearMissCount > 0 && (
             <span
               data-testid="hud-nearmiss"
-              className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${
+              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${
                 hud.boostActive
-                  ? "bg-yellow-400/25 text-yellow-300"
-                  : "bg-white/5 text-yellow-400/90"
+                  ? "border-yellow-300/60 bg-yellow-400/20 text-yellow-300"
+                  : "border-amber-500/30 bg-amber-500/10 text-amber-300"
               }`}
             >
               ⚡ {hud.nearMissCount}
             </span>
           )}
+
           {challengerGhost && (
             <span
               data-testid="challenger-badge"
-              className="inline-flex items-center gap-1.5 rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300"
+              className="inline-flex items-center gap-1.5 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-cyan-300"
             >
               <span>vs. {(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost</span>
               <button
                 type="button"
                 aria-label="Clear challenger ghost"
                 onClick={clearChallenger}
-                className="text-sky-200 hover:text-white"
+                className="text-cyan-200 hover:text-white"
               >
                 ×
               </button>
@@ -615,35 +585,96 @@ export default function TurnOneGame() {
           )}
         </div>
 
-        {/* 6-Segment Live Progress + Attempt Pips */}
-        <div className="flex items-center gap-3">
-          <div className="hidden items-center gap-1 sm:flex" aria-label="Track progress">
-            {[0, 1, 2, 3, 4, 5].map((idx) => (
-              <span
-                key={idx}
-                className={`h-2 w-5 rounded-sm transition-colors ${
-                  idx < activeSegments ? "bg-lime-400" : "bg-white/10"
-                }`}
-              />
-            ))}
-          </div>
-          <div className="flex items-center gap-1" aria-label="Attempts">
+        {/* Right: 6-Segment LED Attempt Strip + Hardware Micro-Switches (subtly dimmed while driving) */}
+        <div
+          className={`flex items-center gap-3 transition-opacity duration-300 ${
+            isDriving ? "opacity-45 hover:opacity-100" : "opacity-100"
+          }`}
+        >
+          {/* 6-LED Attempt Indicator */}
+          <div className="flex items-center gap-1.5" aria-label="Attempts">
             {[1, 2, 3, 4, 5, 6].map((n) => {
               const rec = session.attempts[n - 1];
-              const color = rec
+              const isCurrent = n === nextAttemptNumber && !session.completed;
+              const style = rec
                 ? rec.won
-                  ? "bg-lime-400"
-                  : "bg-rose-500"
-                : n === nextAttemptNumber && !session.completed
-                ? "bg-white/50"
-                : "bg-white/10";
-              return <span key={n} className={`h-2.5 w-2.5 rounded-full ${color}`} />;
+                  ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                  : "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.6)]"
+                : isCurrent
+                ? "led-active bg-[#FFB020]"
+                : "bg-white/[0.12]";
+              return <span key={n} className={`h-2 w-2 rounded-full ${style}`} />;
             })}
           </div>
-        </div>
-      </div>
 
-      {/* Main Canvas Viewport */}
+          <div className="hidden h-4 w-px bg-white/10 sm:block" />
+
+          {/* Mode & Hardware Micro-Switches */}
+          <nav aria-label="Track modes" className="flex items-center gap-1 overflow-x-auto font-mono">
+            <button
+              type="button"
+              onClick={() => switchMode(getDailyMode(dateStr))}
+              className={`rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
+                mode.kind === "daily"
+                  ? "border-[#FF5500] bg-[#FF5500] text-[#0B0D10]"
+                  : "border-white/10 bg-[#141820] text-slate-400 hover:border-white/20 hover:text-slate-200"
+              }`}
+            >
+              DAILY
+            </button>
+            {PRACTICE_TRACK_IDS.map((id: TrackId) => {
+              const active = mode.kind === "practice" && mode.trackId === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => switchMode(getPracticeMode(id))}
+                  className={`whitespace-nowrap rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
+                    active
+                      ? "border-[#FF5500] bg-[#FF5500] text-[#0B0D10]"
+                      : "border-white/10 bg-[#141820] text-slate-400 hover:border-white/20 hover:text-slate-200"
+                  }`}
+                >
+                  {MODE_SHORT_LABEL[id]}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              data-testid="ghosts-toggle-btn"
+              onClick={() => setShowGhosts((g) => !g)}
+              className={`ml-1 inline-flex items-center gap-1.5 whitespace-nowrap rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
+                showGhosts
+                  ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-white/10 bg-[#141820] text-slate-500 hover:text-slate-300"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  showGhosts ? "bg-emerald-400" : "bg-slate-600"
+                }`}
+              />
+              GHOSTS: {showGhosts ? "ON" : "OFF"}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={muted ? "Unmute audio" : "Mute audio"}
+              className={`rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
+                muted
+                  ? "border-white/10 bg-[#141820] text-slate-500"
+                  : "border-white/15 bg-[#161b24] text-slate-300 hover:text-white"
+              }`}
+            >
+              {muted ? "MUTE" : "AUDIO"}
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Night Circuit Canvas Viewport */}
       <div className="relative flex-1 overflow-hidden">
         <canvas
           ref={canvasRef}
@@ -651,68 +682,88 @@ export default function TurnOneGame() {
           className="block h-full w-full touch-none"
         />
 
-        {/* Chalk Legend (shown once chalk is unlocked) */}
+        {/* Subtle Sector Progress Rail along Top Edge of Canvas */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px] bg-white/[0.05]">
+          <div
+            className="h-full bg-[#FFB020] shadow-[0_0_8px_rgba(255,176,32,0.8)] transition-[width] duration-75"
+            style={{ width: `${Math.round(hud.progress * 100)}%` }}
+          />
+        </div>
+
+        {/* Burned Phosphor Telemetry Legend (once chalk unlocked) */}
         {session.unlockedChalkS > 0 && hud.status === "running" && (
-          <div className="pointer-events-none absolute top-3 left-3 hidden rounded border border-white/10 bg-[#0f1217]/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 backdrop-blur sm:block">
-            <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-400">
-              Chalk unlocked: {Math.round(Math.min(track.finishS, session.unlockedChalkS))}m
+          <div className="pointer-events-none absolute top-3 left-3 hidden rounded border border-white/[0.08] bg-[#0E1116]/85 px-2.5 py-1.5 font-mono text-[10px] tracking-wider text-slate-300 backdrop-blur sm:block">
+            <div className="mb-1 text-[9px] uppercase tracking-[0.18em] text-[#FFB020]">
+              TELEMETRY · {Math.round(Math.min(track.finishS, session.unlockedChalkS))}M UNLOCKED
             </div>
-            <div className="flex items-center gap-2.5">
-              <span className="text-[#ff5d67]">■ Brake</span>
-              <span className="text-[#ff922b]">■ Dive</span>
-              <span className="text-[#22d3ee]">■ Weave</span>
-              <span className="text-[#f472b6]">■ Spin</span>
+            <div className="flex items-center gap-2.5 text-slate-400">
+              <span><span className="text-[#ff4d5a]">■</span> BRAKE</span>
+              <span><span className="text-[#ffb020]">■</span> DIVE</span>
+              <span><span className="text-[#ff9f1c]">■</span> WEAVE</span>
+              <span><span className="text-[#ff6b35]">■</span> SPIN</span>
             </div>
           </div>
         )}
 
-        {/* Ready Overlay */}
+        {/* Minimal Hardware Pit-Wall Launch Card */}
         {hud.status === "ready" && !session.completed && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]">
-            <div className="w-full max-w-md rounded-xl border border-white/15 bg-[#12161e]/95 p-6 text-center shadow-2xl">
-              <p className="font-mono text-xs uppercase tracking-widest text-lime-400">
-                Attempt {nextAttemptNumber} of {MAX_ATTEMPTS} ·{" "}
-                {challengerGhost
-                  ? `vs. ${(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost`
-                  : session.unlockedChalkS > 0
-                  ? "Chalk Active"
-                  : "Blind Turn 1"}
-              </p>
-              <h2 className="mt-1 text-2xl font-bold tracking-tight text-white">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0D10]/50 p-4 backdrop-blur-[1.5px]">
+            <div className="w-full max-w-md rounded-lg border border-white/[0.12] bg-[#0E1116]/95 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
+                <span className="text-[#FFB020]">
+                  RUN 0{nextAttemptNumber} / 0{MAX_ATTEMPTS}
+                </span>
+                <span className="text-slate-400">
+                  {challengerGhost
+                    ? `VS ${(challengerGhost.finishTime ?? 0).toFixed(2)}S GHOST`
+                    : session.unlockedChalkS > 0
+                    ? "TELEMETRY ACTIVE"
+                    : "BLIND TURN 1"}
+                </span>
+              </div>
+
+              <h2 className="mt-4 text-2xl font-bold tracking-tight text-white">
                 {track.name}
               </h2>
-              <p className="mt-1.5 text-sm text-slate-300">{track.subtitle}</p>
-              <p className="mt-3 rounded-lg bg-white/5 px-3 py-2 font-mono text-xs text-slate-300">
-                Weave from P16 to P1 untouched. Graze rivals for a slipstream kick. Crashes paint chalk &amp; scars onto the tarmac.
+              <p className="mt-1 text-sm text-slate-400">{track.subtitle}</p>
+
+              <p className="mt-4 rounded border border-white/[0.07] bg-[#131720] px-3 py-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                Plunge from P16 to P1 untouched. Graze rivals for a slipstream kick. Wrecks etch amber telemetry &amp; scars onto the asphalt.
               </p>
+
               <button
                 type="button"
                 data-testid="launch-btn"
                 onClick={startAttempt}
-                className="mt-5 w-full rounded-lg bg-lime-400 px-5 py-3 font-mono text-sm font-bold tracking-wider text-slate-950 transition hover:bg-lime-300 active:scale-[0.99]"
+                className="mt-5 w-full rounded bg-[#FF5500] px-5 py-3 font-mono text-xs font-bold tracking-[0.18em] text-[#0B0D10] shadow-[0_0_24px_rgba(255,85,0,0.3)] transition hover:bg-[#ff6a1f] active:scale-[0.99]"
               >
-                LAUNCH ATTEMPT {nextAttemptNumber} (SPACE)
+                LAUNCH RUN 0{nextAttemptNumber} · SPACE
               </button>
-              <p className="mt-3 font-mono text-[11px] text-slate-400">
-                Steer: ← / → or A / D · Brake: ↓ or S
-              </p>
+
+              <div className="mt-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-slate-500">
+                <span>STEER: ← → / A D</span>
+                <span>BRAKE: ↓ / S</span>
+              </div>
             </div>
           </div>
         )}
 
-        {/* Forensic Crash Banner */}
+        {/* Razor-Sharp Pit-Wall Radio Forensic Alert Strip */}
         {hud.status === "crashed" && !session.completed && (
           <div className="absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 sm:bottom-8">
             <div
               data-testid="forensic-banner"
-              className="w-full max-w-lg rounded-xl border border-rose-500/40 bg-[#151118]/95 p-4 shadow-2xl backdrop-blur"
+              className="w-full max-w-xl rounded-lg border border-[#FF3B30]/50 bg-[#0E1116]/95 p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)] backdrop-blur-md"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-rose-400">
-                    Attempt {session.attempts.length}/{MAX_ATTEMPTS} Crashed · Chalk &amp; Scar Saved
-                  </p>
-                  <p className="mt-1 text-base font-semibold text-white">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-mono text-[10px] font-bold tracking-[0.18em] text-[#FF3B30]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B30]" />
+                    <span>
+                      INCIDENT · {(hud.crashTime ?? hud.time).toFixed(2)}S · SCAR X{session.attempts.length} LOGGED
+                    </span>
+                  </div>
+                  <p className="mt-1.5 font-mono text-sm font-semibold uppercase tracking-wide text-white">
                     {hud.crashMessage}
                   </p>
                 </div>
@@ -720,35 +771,39 @@ export default function TurnOneGame() {
                   type="button"
                   data-testid="next-attempt-btn"
                   onClick={startAttempt}
-                  className="shrink-0 rounded-lg bg-lime-400 px-4 py-2 font-mono text-xs font-bold text-slate-950 hover:bg-lime-300"
+                  className="shrink-0 rounded bg-[#FF5500] px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.15em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
                 >
-                  TRY {nextAttemptNumber}/6
+                  RUN #{nextAttemptNumber} · SPACE
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Completed Summary / Share Card Modal */}
+        {/* Precision Pit-Wall Telemetry Ticket (Win / Share Modal) */}
         {session.completed && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/75 p-4 backdrop-blur-sm">
             <div
               data-testid="summary-modal"
-              className="w-full max-w-md rounded-xl border border-white/15 bg-[#12161e] p-6 shadow-2xl"
+              className="w-full max-w-md rounded-lg border border-white/[0.14] bg-[#0E1116] p-6 shadow-[0_28px_90px_rgba(0,0,0,0.9)]"
             >
-              <p className="font-mono text-xs uppercase tracking-widest text-lime-400">
-                {session.won ? "Checkered Flag · P1 Untouched" : "Out of Attempts"}
-              </p>
-              <h2 className="mt-1 text-2xl font-bold text-white">
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
+                <span className={session.won ? "text-emerald-400" : "text-[#FF3B30]"}>
+                  {session.won ? "CHECKERED FLAG · P01" : "SESSION COMPLETE · DNF"}
+                </span>
+                <span className="text-slate-500">TIMING SHEET</span>
+              </div>
+
+              <h2 className="mt-3 text-2xl font-bold tracking-tight text-white">
                 {session.won
-                  ? `Solved in ${session.attempts.length}/6`
-                  : `Best: P${Math.min(...session.attempts.map((a) => a.position))}`}
+                  ? `Cleared in ${session.attempts.length}/6`
+                  : `Best: P${String(Math.min(...session.attempts.map((a) => a.position))).padStart(2, "0")}`}
               </h2>
 
               {winningAttempt && (
                 <div
                   data-testid="nearmiss-summary"
-                  className="mt-2 flex flex-wrap items-center gap-2 font-mono text-xs text-yellow-300"
+                  className="mt-2 flex flex-wrap items-center gap-2 font-mono text-xs text-[#FFB020]"
                 >
                   <span>
                     ⚡ {winningAttempt.nearMissCount ?? 0}{" "}
@@ -768,14 +823,14 @@ export default function TurnOneGame() {
 
               <pre
                 data-testid="share-card-preview"
-                className="mt-4 overflow-x-auto rounded-lg border border-white/10 bg-[#0b0e14] p-3 font-mono text-xs leading-relaxed text-slate-200"
+                className="mt-4 overflow-x-auto rounded border border-white/[0.08] bg-[#080A0D] p-3.5 font-mono text-xs leading-relaxed text-slate-200"
               >
                 {shareText}
               </pre>
 
               {session.attempts[session.attempts.length - 1]?.crashMessage && !session.won && (
-                <p className="mt-2 font-mono text-xs text-rose-400">
-                  Last run: {session.attempts[session.attempts.length - 1].crashMessage}
+                <p className="mt-2.5 font-mono text-[11px] text-[#FF3B30]">
+                  LAST INCIDENT: {session.attempts[session.attempts.length - 1].crashMessage}
                 </p>
               )}
 
@@ -784,7 +839,7 @@ export default function TurnOneGame() {
                   type="button"
                   data-testid="copy-share-btn"
                   onClick={copyShareCard}
-                  className="flex-1 rounded-lg bg-lime-400 px-3 py-2.5 font-mono text-xs font-bold text-slate-950 transition hover:bg-lime-300"
+                  className="flex-1 rounded bg-[#FF5500] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
                 >
                   {copiedCard ? "COPIED CARD" : "COPY SHARE CARD"}
                 </button>
@@ -793,7 +848,7 @@ export default function TurnOneGame() {
                     type="button"
                     data-testid="copy-challenge-btn"
                     onClick={copyChallengeLink}
-                    className="flex-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-3 py-2.5 font-mono text-xs font-bold text-sky-200 transition hover:bg-sky-500/30"
+                    className="flex-1 rounded border border-cyan-400/50 bg-cyan-500/15 px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-cyan-300 transition hover:bg-cyan-500/25"
                   >
                     {copiedLink ? "LINK COPIED" : "COPY CHALLENGE LINK"}
                   </button>
@@ -802,7 +857,7 @@ export default function TurnOneGame() {
                   <button
                     type="button"
                     onClick={resetPracticeSession}
-                    className="rounded-lg bg-white/10 px-3 py-2.5 font-mono text-xs font-semibold text-white hover:bg-white/15"
+                    className="rounded border border-white/15 bg-[#161a22] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-slate-200 hover:bg-white/10"
                   >
                     REPLAY
                   </button>
@@ -810,7 +865,7 @@ export default function TurnOneGame() {
                   <button
                     type="button"
                     onClick={() => switchMode(getPracticeMode("monza-t1"))}
-                    className="rounded-lg bg-white/10 px-3 py-2.5 font-mono text-xs font-semibold text-white hover:bg-white/15"
+                    className="rounded border border-white/15 bg-[#161a22] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-slate-200 hover:bg-white/10"
                   >
                     PRACTICE
                   </button>
@@ -821,8 +876,8 @@ export default function TurnOneGame() {
         )}
       </div>
 
-      {/* Responsive Mobile Touch Controls */}
-      <div className="z-20 grid grid-cols-3 gap-2 border-t border-white/10 bg-[#11141a] p-2.5 sm:hidden">
+      {/* Machined Capacitive Mobile Touch Paddles */}
+      <div className="z-20 grid grid-cols-3 gap-2 border-t border-white/[0.08] bg-[#0E1116] p-2.5 sm:hidden">
         <button
           type="button"
           aria-label="Steer Left"
@@ -839,9 +894,9 @@ export default function TurnOneGame() {
           onPointerCancel={() => {
             inputRef.current.left = false;
           }}
-          className="touch-none rounded-lg bg-white/10 py-4 font-mono text-sm font-bold text-white active:bg-lime-400 active:text-slate-950"
+          className="touch-none rounded border border-white/10 bg-[#151922] py-4 font-mono text-xs font-bold tracking-widest text-slate-200 active:border-[#FFB020] active:bg-[#FFB020]/20 active:text-[#FFB020]"
         >
-          ◀ LEFT
+          ◄ STEER
         </button>
         <button
           type="button"
@@ -858,7 +913,7 @@ export default function TurnOneGame() {
           onPointerCancel={() => {
             inputRef.current.brake = false;
           }}
-          className="touch-none rounded-lg bg-rose-500/20 py-4 font-mono text-sm font-bold text-rose-300 active:bg-rose-500 active:text-white"
+          className="touch-none rounded border border-[#FF3B30]/35 bg-[#FF3B30]/10 py-4 font-mono text-xs font-bold tracking-widest text-[#FF3B30] active:bg-[#FF3B30] active:text-white"
         >
           BRAKE
         </button>
@@ -878,9 +933,9 @@ export default function TurnOneGame() {
           onPointerCancel={() => {
             inputRef.current.right = false;
           }}
-          className="touch-none rounded-lg bg-white/10 py-4 font-mono text-sm font-bold text-white active:bg-lime-400 active:text-slate-950"
+          className="touch-none rounded border border-white/10 bg-[#151922] py-4 font-mono text-xs font-bold tracking-widest text-slate-200 active:border-cyan-400 active:bg-cyan-500/20 active:text-cyan-300"
         >
-          RIGHT ▶
+          STEER ►
         </button>
       </div>
     </main>

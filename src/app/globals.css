@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+@theme inline {
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -8,7 +13,22 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: #0d0f13;
-  color: #f1f5f9;
+  background-color: #0b0d10;
+  color: #e8ebf0;
   overflow: hidden;
+}
+
+@keyframes ledPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 8px rgba(255, 176, 32, 0.75);
+  }
+  50% {
+    opacity: 0.45;
+    box-shadow: 0 0 2px rgba(255, 176, 32, 0.25);
+  }
+}
+
+.led-active {
+  animation: ledPulse 1.4s ease-in-out infinite;
 }
