@@ -1,0 +1,13 @@
+import { getDailyMode } from "../src/game/tracks.ts";
+import { stepSimulation } from "../src/game/engine.ts";
+import { reconstructRun } from "../src/game/practiceLab.ts";
+import { encodeGhostChallenge } from "../src/game/ghostCodec.ts";
+import { driveToWin } from "../tests/referenceDriver.ts";
+const mode=getDailyMode("2027-01-08","reactive"), win=driveToWin(mode);
+const move=win.packMoves.find(m=>m.brakeTick!==undefined)!;
+const tick=move.brakeTick!+4;
+const failed=reconstructRun(mode,win.recordedInputs,"normal",tick);
+while(failed.status==="running"&&failed.tick<tick+240)stepSimulation(failed,{left:true,right:false,brake:false});
+if(failed.status!=="crashed")throw Error("Expected a genuine terminal failure");
+const pit=encodeGhostChallenge(mode,failed.time,failed.recordedInputs);
+console.log(JSON.stringify({pit,tick,move,failedTick:failed.tick}));

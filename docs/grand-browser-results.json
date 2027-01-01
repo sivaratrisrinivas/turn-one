@@ -1,0 +1,9 @@
+{
+  "daily_ten_turns": true,
+  "six_attempts": true,
+  "winning_ghost_seconds": 66.45,
+  "failed_recording_seconds": 65.93333333333334,
+  "fragment_comparison_valid": true,
+  "late_replay_seconds": 59,
+  "page_errors": []
+}

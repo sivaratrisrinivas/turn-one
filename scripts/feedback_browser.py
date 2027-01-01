@@ -15,7 +15,7 @@ def snapshot(page,name):
     page.screenshot(path=str(OUT/name))
 
 def daily_sessions(page):
-    return page.evaluate("""()=>Object.keys(localStorage).filter(k=>k.startsWith('turn-one-session-v1:daily-three-turn:')).map(k=>JSON.parse(localStorage.getItem(k)))""")
+    return page.evaluate("""()=>Object.keys(localStorage).filter(k=>(k.startsWith('turn-one-session-v1:daily-endurance:')||k.startsWith('turn-one-session-v1:daily-reactive:')||k.startsWith('turn-one-session-v1:daily-three-turn:'))).map(k=>JSON.parse(localStorage.getItem(k)))""")
 
 def lose(page,launch,review=False):
     page.keyboard.down("ArrowLeft")
@@ -42,7 +42,7 @@ with sync_playwright() as p:
     expect(page.get_by_test_id("race-objective")).to_contain_text("Start last. Finish first.")
     expect(page.get_by_test_id("race-objective")).to_contain_text("6 of 6 tries left")
     expect(page.get_by_test_id("hud-attempts")).to_have_text("TRY 1/6")
-    expect(page.get_by_test_id("hud-turn")).to_have_text("TURN 1/3")
+    expect(page.get_by_test_id("hud-turn")).to_have_text("TURN 1/10")
     snapshot(page,"desktop-start.png")
     page.keyboard.down("ArrowLeft")
     launch.click()
@@ -61,7 +61,7 @@ with sync_playwright() as p:
     # Abandon a running attempt on reload. A spent try cannot be recovered.
     page.get_by_test_id("next-attempt-btn").click()
     expect(page.get_by_test_id("f1-gantry")).to_be_hidden(timeout=5000)
-    page.wait_for_function("""()=>Object.keys(localStorage).some(k=>k.includes('daily-three-turn:')&&JSON.parse(localStorage.getItem(k)).pendingAttempt)""")
+    page.wait_for_function("""()=>Object.keys(localStorage).some(k=>(k.includes('daily-endurance:')||k.includes('daily-reactive:')||k.includes('daily-three-turn:'))&&JSON.parse(localStorage.getItem(k)).pendingAttempt)""")
     page.reload()
     expect(page.get_by_test_id("race-objective")).to_contain_text("4 of 6 tries left")
     assert daily_sessions(page)[0]["attempts"][-1]["crashMessage"]=="Run interrupted (try used)"
@@ -99,7 +99,7 @@ with sync_playwright() as p:
     mobile.get_by_test_id("launch-btn").tap()
     expect(mobile.get_by_test_id("f1-gantry")).to_be_hidden(timeout=5000)
     expect(mobile.get_by_test_id("hud-attempts")).to_have_text("TRY 1/6")
-    expect(mobile.get_by_test_id("hud-turn")).to_have_text("TURN 1/3")
+    expect(mobile.get_by_test_id("hud-turn")).to_have_text("TURN 1/10")
     for label in ["Steer Left","Brake","Steer Right"]:
         r=mobile.get_by_role("button",name=label,exact=True).bounding_box()
         assert r["height"]>=44 and r["x"]>=0 and r["x"]+r["width"]<=390

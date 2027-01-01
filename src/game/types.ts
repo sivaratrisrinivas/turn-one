@@ -15,7 +15,7 @@ export type TrackId =
 export type LaunchQuality = "perfect" | "normal" | "bog";
 
 export type GameMode =
-  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" }
+  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" | "reactive" | "endurance" }
   | { kind: "practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "free-practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "gauntlet"; trackId: TrackId; seed: string }
@@ -114,6 +114,8 @@ export interface AiCarState {
   isBraking: boolean;
   isSpinning: boolean;
   maneuverActive: boolean;
+  defending?: -1 | 1;
+  reactionBrake?: boolean;
 }
 
 export interface ChainReactionIncident {
@@ -195,6 +197,7 @@ export interface SimState {
   player: PlayerState;
   aiSpecs: AiCarSpec[];
   aiCars: AiCarState[];
+  packMoves: import("./reactivePack.ts").PackMove[];
   chainReaction: ChainReactionIncident | null;
   chalkArrows: ChalkArrow[];
   position: number; // 1..16

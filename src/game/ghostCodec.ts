@@ -6,9 +6,12 @@ const CODEC_V1 = 1;
 const CODEC_V2 = 2;
 const CODEC_V3 = 3;
 const CODEC_V4 = 4;
+const CODEC_V5 = 5;
+const CODEC_V6 = 6;
 const DATE_EPOCH_UTC = Date.UTC(2020, 0, 1);
 const LEGACY_MAX_TICKS = 1200;
-const MAX_TICKS = 3600; // A full three-turn course at minimum speed is under 60 seconds.
+const SHORT_MAX_TICKS = 3600;
+const MAX_TICKS = 12000; // 200s exceeds the 4.5km course at minimum speed.
 
 const V1_TRACK_TABLE: TrackId[] = ["monza-t1", "spa-la-source", "singapore-wet"];
 
@@ -51,7 +54,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 function base64UrlToBytes(str: string): Uint8Array | null {
-  if (!str || str.length > 5000 || !/^[A-Za-z0-9_-]+$/.test(str)) {
+  if (!str || str.length > 16032 || !/^[A-Za-z0-9_-]+$/.test(str)) {
     return null;
   }
   const padLen = (4 - (str.length % 4)) % 4;
@@ -139,23 +142,29 @@ export function encodeGhostChallenge(
   inputs: number[],
   launchQuality: LaunchQuality = "normal"
 ): string {
-  const clippedInputs = inputs.slice(0, MAX_TICKS);
+  const long=mode.kind==="daily"&&mode.route==="endurance";
+  const clippedInputs = inputs.slice(0,long?MAX_TICKS:SHORT_MAX_TICKS);
   const rle = rleEncodeInputs(clippedInputs);
+  const raw = new Uint8Array(Math.ceil(clippedInputs.length/2));
+  if(long)for(let i=0;i<clippedInputs.length;i++)raw[i>>1]|=(clippedInputs[i]&15)<<((i&1)*4);
+  const packed=long&&raw.length<rle.length;
+  const data=packed?raw:rle;
   const isPractice = mode.kind !== "daily";
   const trackIdx = Math.max(0, CHAMPIONSHIP_TRACK_IDS.indexOf(mode.trackId));
   const launchCode = LAUNCH_TO_CODE[launchQuality] ?? 0;
   // Byte 1: bit 0 = isPractice, bits 1..4 = trackIdx (0..15), bits 5..6 = launchCode (0..2)
   const isNew = mode.kind === "free-practice" || (mode.kind === "daily" && mode.route === "three-turn");
-  const flags = (isPractice ? 1 : 0) | ((trackIdx & 0x0f) << 1) | ((launchCode & 0x03) << 5) | (mode.kind === "free-practice" ? 0x80 : 0);
-  const finishMs = Math.max(0, Math.min(65535, Math.round(finishTimeSeconds * 1000)));
+  const flags = (isPractice ? 1 : 0) | ((trackIdx & 0x0f) << 1) | ((launchCode & 0x03) << 5) | (mode.kind === "free-practice" || packed ? 0x80 : 0);
+  const finishMs = Math.max(0, Math.min(long?0xffffff:65535, Math.round(finishTimeSeconds * 1000)));
   const totalTicks = clippedInputs.length;
 
-  const headerLen = mode.kind==="league" ? 7 : isPractice ? 6 : 8;
-  const buf = new Uint8Array(headerLen + rle.length);
+  const headerLen = long?9:mode.kind==="league" ? 7 : isPractice ? 6 : 8;
+  const buf = new Uint8Array(headerLen + data.length);
   let offset = 0;
 
-  buf[offset++] = mode.kind==="league" ? CODEC_V4 : isNew ? CODEC_V3 : CODEC_V2;
+  buf[offset++] = long ? CODEC_V6 : mode.kind==="daily" && mode.route==="reactive" ? CODEC_V5 : mode.kind==="league" ? CODEC_V4 : isNew ? CODEC_V3 : CODEC_V2;
   buf[offset++] = flags;
+  if(long)buf[offset++]=(finishMs>>16)&255;
   buf[offset++] = (finishMs >> 8) & 0xff;
   buf[offset++] = finishMs & 0xff;
 
@@ -169,7 +178,7 @@ export function encodeGhostChallenge(
   buf[offset++] = (totalTicks >> 8) & 0xff;
   buf[offset++] = totalTicks & 0xff;
 
-  buf.set(rle, offset);
+  buf.set(data, offset);
   return bytesToBase64Url(buf);
 }
 
@@ -179,13 +188,15 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   let offset = 0;
   const version = bytes[offset++];
-  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3 && version !== CODEC_V4) return null;
+  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3 && version !== CODEC_V4 && version !== CODEC_V5 && version !== CODEC_V6) return null;
 
   const flags = bytes[offset++];
   const isPractice = (flags & 1) === 1;
   const freePractice=version===CODEC_V3 && Boolean(flags & 0x80);
   if (freePractice && !isPractice) return null;
   if (version===CODEC_V3 && isPractice && !freePractice) return null;
+  if (version===CODEC_V5 && (isPractice || (flags & 0x80) || ((flags >> 5) & 3) === 3)) return null;
+  if (version===CODEC_V6 && (isPractice || bytes.length<10 || ((flags >> 5) & 3) === 3)) return null;
 
   let trackId: TrackId | undefined;
   let launchQuality: LaunchQuality = "normal";
@@ -202,7 +213,8 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   if (!trackId) return null;
 
-  const finishTimeMs = (bytes[offset++] << 8) | bytes[offset++];
+  const hi=version===CODEC_V6?bytes[offset++]:0;
+  const finishTimeMs = (hi<<16) | (bytes[offset++] << 8) | bytes[offset++];
 
   let mode: GameMode;
   if(version===CODEC_V4){
@@ -216,15 +228,19 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
     if (bytes.length < 9) return null;
     const days = (bytes[offset++] << 8) | bytes[offset++];
     const dateStr = daysToDateStr(days);
-    mode = getDailyMode(dateStr,version===CODEC_V3?"three-turn":"classic");
-    if (version===CODEC_V3 && mode.trackId!==trackId) return null;
+    mode = getDailyMode(dateStr,version===CODEC_V6?"endurance":version===CODEC_V5?"reactive":version===CODEC_V3?"three-turn":"classic");
+    if ((version===CODEC_V3 || version===CODEC_V5 || version===CODEC_V6) && mode.trackId!==trackId) return null;
   }
 
   const totalTicks = (bytes[offset++] << 8) | bytes[offset++];
-  if (totalTicks <= 0 || totalTicks > (version >= CODEC_V3 ? MAX_TICKS : LEGACY_MAX_TICKS)) return null;
+  if (totalTicks <= 0 || totalTicks > (version===CODEC_V6?MAX_TICKS:version>=CODEC_V3?SHORT_MAX_TICKS:LEGACY_MAX_TICKS)) return null;
 
   const rleSlice = bytes.subarray(offset);
-  const inputs = rleDecodeInputs(rleSlice, totalTicks);
+  let inputs:number[]|null;
+  if(version===CODEC_V6&&(flags&0x80)){
+    if(rleSlice.length!==Math.ceil(totalTicks/2)||(totalTicks%2 && (rleSlice.at(-1)!&0xf0)))return null;
+    inputs=Array.from({length:totalTicks},(_,i)=>(rleSlice[i>>1]>>((i&1)*4))&15);
+  }else inputs=rleDecodeInputs(rleSlice,totalTicks);
   if (!inputs) return null;
 
   return {
@@ -233,4 +249,19 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
     launchQuality,
     inputs,
   };
+}
+
+/** Large race recordings remain client-only so a hosting server does not need to accept long query strings. */
+export function compactRunUrl(url:URL):string{
+  if(url.search.length>3200){url.hash=url.search.slice(1);url.search="";}
+  return url.toString();
+}
+export function readRunParams(url:URL):URLSearchParams{
+  return url.searchParams.has("ghost")||url.searchParams.has("pit")?url.searchParams:new URLSearchParams(url.hash.slice(1));
+}
+export function clearRunParams(url:URL,keys:string[]):URL{
+  const hash=new URLSearchParams(url.hash.slice(1));
+  for(const key of keys){url.searchParams.delete(key);hash.delete(key);}
+  if(url.hash.includes("="))url.hash=hash.toString();
+  return url;
 }

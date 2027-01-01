@@ -1,0 +1,12 @@
+{
+  "quality_persistence": true,
+  "desktop_live_render": true,
+  "mobile_live_render": true,
+  "terrain_replays": [
+    "monza-t1",
+    "monaco-sainte-devote",
+    "singapore-wet",
+    "yas-marina-hairpin"
+  ],
+  "page_errors": []
+}

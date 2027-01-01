@@ -38,6 +38,8 @@ export function reviewFrame(review: IncidentReview): SimState {
 }
 
 export function incidentLesson(crash: CrashInfo | null): string {
+  if (crash?.message.includes(" defended the ")) return "The rival committed to your approach. Fake one side, then take the open line.";
+  if (crash?.message.includes("braked as the pack shifted")) return "A nearby rival moved into its path. Watch the brake lights and leave space.";
   switch (crash?.culpritArchetype) {
     case "barrier": return "You hit the track edge. Use shorter steering taps and brake before tight turns.";
     case "early-braker": return "The car ahead slowed. Leave more space before passing.";

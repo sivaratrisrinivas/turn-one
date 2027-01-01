@@ -26,6 +26,7 @@ interface Atlas {
   w: number;
   h: number;
   edge: Path2D;
+  chunk: number;
 }
 const atlasCache = new WeakMap<CanvasRenderingContext2D, Atlas>();
 
@@ -58,434 +59,137 @@ function ribbon(samples: TrackSample[], extra: number): Path2D {
   return p;
 }
 
-function terrainPattern(
-  ctx: CanvasRenderingContext2D,
-  road: boolean,
-  wet: boolean,
-): CanvasPattern | null {
-  const tex = document.createElement("canvas");
-  tex.width = 128;
-  tex.height = 128;
-  const c = tex.getContext("2d");
-  if (!c) return null;
-  c.fillStyle = road
-    ? wet
-      ? "#293641"
-      : "#292f35"
-    : wet
-      ? "#142128"
-      : "#16241f";
-  c.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 1800; i++) {
-    const v = noise(i * 3);
-    c.fillStyle =
-      v > 0.5
-        ? `rgba(200,220,225,${(v - 0.5) * 0.19})`
-        : `rgba(0,4,8,${(0.5 - v) * 0.34})`;
-    const size = road ? 1.3 : 2.1;
-    c.fillRect(
-      noise(i * 3 + 1) * 128,
-      noise(i * 3 + 2) * 128,
-      size,
-      size * 0.75,
-    );
-  }
-  const pattern = ctx.createPattern(tex, "repeat");
-  pattern?.setTransform(new DOMMatrix().scale(0.19));
-  return pattern;
+// A bright, limited arcade palette. The playable asphalt is the quietest surface;
+// roadside colour supplies motion and location without masquerading as an obstacle.
+interface Palette {ground:string;grass:string;shade:string;road:string;shoulder:string;mark:string;roof:string}
+function palette(track: TrackDef): Palette {
+  if(track.streetWalls)return {ground:"#698397",grass:"#8faeb3",shade:"#445f76",road:"#464d63",shoulder:"#c0c5b6",mark:"#fff7dd",roof:"#bb634b"};
+  if(track.isWet)return {ground:"#317d80",grass:"#489c91",shade:"#205b68",road:"#475c78",shoulder:"#90ada8",mark:"#e4f6e7",roof:"#b36d4f"};
+  if(track.id==="yas-marina-hairpin")return {ground:"#b68d50",grass:"#d0b16c",shade:"#9b733f",road:"#515560",shoulder:"#e9d19a",mark:"#fff6d9",roof:"#d27447"};
+  return {ground:"#43804e",grass:"#6aab55",shade:"#2e6447",road:"#555962",shoulder:"#d2bb83",mark:"#fff4d2",roof:"#bb6748"};
 }
+export function arcadeGround(track:TrackDef):string{return palette(track).ground;}
 
-function pool(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  r: number,
-  warm: boolean,
-  wet: boolean,
-): void {
-  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-  const color = warm ? "255,179,111" : "167,218,244";
-  g.addColorStop(0, `rgba(${color},${wet ? 0.22 : 0.16})`);
-  g.addColorStop(0.25, `rgba(${color},0.105)`);
-  g.addColorStop(0.62, `rgba(${color},0.035)`);
-  g.addColorStop(1, `rgba(${color},0)`);
-  ctx.fillStyle = g;
-  ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
-}
-
-const treeSprites = new Map<number, HTMLCanvasElement>();
-function treeSprite(variant: number): HTMLCanvasElement {
-  const saved = treeSprites.get(variant);
-  if (saved) return saved;
-  const canvas = document.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 64;
-  const c = canvas.getContext("2d");
-  if (c) {
-    c.translate(30, 29);
-    const shadow = c.createRadialGradient(7, 8, 2, 7, 8, 25);
-    shadow.addColorStop(0, "rgba(3,9,12,.65)");
-    shadow.addColorStop(1, "rgba(3,9,12,0)");
-    c.fillStyle = shadow;
-    c.fillRect(-30, -29, 64, 64);
-    const g = c.createRadialGradient(-7, -8, 0.1, 0, 0, 22);
-    g.addColorStop(0, variant % 3 === 0 ? "#465b45" : "#344c40");
-    g.addColorStop(0.6, "#223a30");
-    g.addColorStop(1, "#172a24");
-    c.fillStyle = g;
-    c.beginPath();
-    for (let k = 0; k < 14; k++) {
-      const a = (k * Math.PI) / 7,
-        r = 20 * (0.83 + noise(variant * 111 + k) * 0.25);
-      const x = Math.cos(a) * r,
-        y = Math.sin(a) * r;
-      if (k === 0) c.moveTo(x, y);
-      else c.lineTo(x, y);
-    }
-    c.closePath();
-    c.fill();
-  }
-  treeSprites.set(variant, canvas);
-  return canvas;
-}
-
-// Exterior is intentionally darker than the playable surface. Furniture never crosses collision lines.
-function drawTrackside(
-  ctx: CanvasRenderingContext2D,
-  track: TrackDef,
-  detail: boolean,
-): void {
-  for (let s = -48; s < track.finishS + 90; s += 12) {
-    const p = trackToWorld(track, s, 0);
-    for (const side of [-1, 1]) {
-      const n = trackToWorld(track, s, side * (p.halfWidth + 9));
-      ctx.save();
-      ctx.translate(n.x, n.y);
-      ctx.rotate(n.heading);
-      if (track.streetWalls) {
-        // Rooftops and window rows in city circuits, separated by a service alley.
-        const w = 9 + noise(s * 17 + side) * 6,
-          h = 8 + noise(s * 31 + side) * 4;
-        ctx.fillStyle = "#0b141e";
-        ctx.fillRect(-w / 2 + 1, -h / 2 + side * 3, w, h);
-        ctx.fillStyle = side === 1 ? "#22303a" : "#26343d";
-        ctx.fillRect(-w / 2, -h / 2, w, h);
-        ctx.fillStyle = "#33454f";
-        ctx.fillRect(-w / 2, -h / 2, w, 0.35);
-        ctx.fillStyle = "#101c26";
-        ctx.fillRect(-w / 2 + 0.7, -h / 2 + 0.8, w - 1.4, h - 1.6);
-        // HVAC units, rooftop seams, and a second block beyond the service street.
-        ctx.fillStyle = "#42515a";
-        ctx.fillRect(-w * 0.25, -h * 0.25, 1.4, 1.05);
-        ctx.fillRect(w * 0.13, h * 0.17, 1.1, 0.9);
-        ctx.fillStyle = "#0d1820";
-        ctx.fillRect(-w / 2 - 1, side * 14 - h / 2, w + 4, h + 4);
-        ctx.fillStyle = "#26343d";
-        ctx.fillRect(-w / 2 - 1.5, side * 14 - h / 2 - 1, w + 3, h + 3);
-        ctx.fillStyle = "#17232d";
-        ctx.fillRect(-w / 2, side * 14 - h / 2, w, h + 1);
-        ctx.fillStyle = "#34444e";
-        ctx.fillRect(-w / 2, side * 14 - h / 2, w, 0.26);
-        if (detail) {
-          ctx.fillStyle = "#876d4a";
-          for (let i = 0; i < Math.floor(w / 1.6); i++)
-            if (noise(i + s * 13 + side) > 0.42)
-              ctx.fillRect(
-                -w / 2 + 0.8 + i * 1.6,
-                side * (h / 2 - 0.9) - 0.2,
-                0.75,
-                0.35,
-              );
-        }
-      } else {
-        const base = 1.6 + noise(s * 3 + side) * 1.25;
-        for (let i = 0; i < (detail ? 6 : 3); i++) {
-          const x = (noise(s * 47 + i * 4 + side) - 0.5) * 13;
-          const y = side * (4 + noise(s * 81 + i + side) * 33);
-          const tree = base * (0.7 + noise(s * 7 + i * 11 + side) * 0.8);
-          const tex = treeSprite(Math.floor(noise(s * 13 + i * 17 + side) * 6));
-          ctx.drawImage(
-            tex,
-            x - tree * 1.5,
-            y - tree * 1.45,
-            tree * 3.2,
-            tree * 3.2,
-          );
-        }
-      }
-      ctx.restore();
-    }
-  }
-  // A few grandstands on permanent circuits; not simulated obstacles.
-  if (!track.streetWalls)
-    for (const s of [42, 108, track.apexS + 28, track.finishS - 30]) {
-      const p = trackToWorld(track, s, 0);
-      const side = s === 108 ? 1 : -1;
-      const stand = trackToWorld(track, s, side * (p.halfWidth + 10));
-      ctx.save();
-      ctx.translate(stand.x, stand.y);
-      ctx.rotate(stand.heading);
-      ctx.fillStyle = "#0c141a";
-      ctx.fillRect(-12, -3, 25, 8);
-      ctx.fillStyle = "#35444c";
-      ctx.fillRect(-12, -3.4, 24, 6.8);
-      for (let row = 0; row < 5; row++) {
-        ctx.fillStyle = row % 2 ? "#273b46" : "#41545d";
-        ctx.fillRect(-11, -2.9 + row * 1.1, 22, 0.76);
-        if (detail) {
-          ctx.fillStyle = "rgba(207,176,131,.40)";
-          for (let i = 0; i < 24; i++)
-            if (noise(i + row * 89 + Math.round(s) * 5) > 0.5)
-              ctx.fillRect(-10.8 + i * 0.9, -2.8 + row * 1.1, 0.22, 0.24);
-        }
-      }
-      ctx.fillStyle = "#64737b";
-      ctx.fillRect(-12, -3.4, 24, 0.24);
-      ctx.restore();
-    }
-}
-
-function drawTrackSurface(
-  ctx: CanvasRenderingContext2D,
-  track: TrackDef,
-  quality: VisualQuality,
-): void {
-  const samples = track.samples;
-  const detail = quality !== "low";
-  const road = ribbon(samples, 0);
-  const apron = ribbon(samples, track.streetWalls ? 2.8 : 4.2);
-  const outside = ribbon(samples, 64);
-  ctx.save();
-  ctx.fillStyle = terrainPattern(ctx, false, track.isWet) ?? "#182822";
-  ctx.fill(outside);
-  drawTrackside(ctx, track, detail);
-  // Runoff, shoulder and contact-occlusion bands.
-  ctx.strokeStyle = "rgba(0,0,0,0.42)";
-  ctx.lineWidth = 1.7;
-  ctx.stroke(apron);
-  ctx.fillStyle = track.streetWalls ? "#35414a" : "#38453c";
-  ctx.fill(apron);
-  ctx.strokeStyle = track.streetWalls ? "#151e28" : "#1b2928";
-  ctx.lineWidth = 1.5;
-  ctx.stroke(road);
-  ctx.fillStyle = terrainPattern(ctx, true, track.isWet) ?? "#29313a";
-  ctx.fill(road);
-  // Tire-polished racing grooves; restrained enough to avoid false steering cues.
-  ctx.save();
-  ctx.clip(road);
-  for (const d of [-3.3, 3.3]) {
-    ctx.beginPath();
-    samples.forEach((s, i) => {
-      const p = offset(s, d);
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    });
-    ctx.strokeStyle = "rgba(7,12,17,0.15)";
-    ctx.lineWidth = 2.1;
-    ctx.stroke();
-    ctx.strokeStyle = "rgba(130,158,177,0.055)";
-    ctx.lineWidth = 0.42;
-    ctx.stroke();
-  }
-  // Light pools are baked in world space, not following the camera.
-  for (let s = -28; s <= track.finishS + 90; s += 35) {
-    const p = trackToWorld(track, s, 0),
-      side = Math.floor((s + 28) / 35) % 2 === 0 ? -1 : 1;
-    const source = trackToWorld(track, s, side * (p.halfWidth + 3.2));
-    pool(ctx, source.x, source.y, 25, side === 1, track.isWet);
-    if (track.isWet && detail) {
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.heading);
-      const g = ctx.createLinearGradient(-15, 0, 15, 0);
-      g.addColorStop(0, "rgba(147,194,227,0)");
-      g.addColorStop(0.45, "rgba(147,194,227,.20)");
-      g.addColorStop(0.55, "rgba(207,231,237,.27)");
-      g.addColorStop(1, "rgba(147,194,227,0)");
-      ctx.fillStyle = g;
-      for (let i = 0; i < 10; i++) {
-        const y = side * (2 + i * 0.65);
-        ctx.fillRect(
-          -12 + noise(s * 7 + i) * 6,
-          y,
-          18 - noise(s + i) * 5,
-          0.3 + noise(i + s) * 0.3,
-        );
-      }
-      ctx.restore();
+function blockTree(ctx:CanvasRenderingContext2D,x:number,y:number,size:number,seed:number):void {
+  // Original stepped sprites: a 9×9 canopy with four flat shades.
+  const u=size/9;
+  const colors=["#204c3a","#39794a","#72aa56","#a5ce69"];
+  ctx.save();ctx.translate(x-size/2,y-size/2);
+  ctx.fillStyle="rgba(16,42,36,.26)";ctx.fillRect(u*2,u*7,u*8,u*3);
+  ctx.fillStyle="#315d44";ctx.fillRect(u*3,u*5,u*3,u*3);
+  for(let row=0;row<7;row++){
+    const lo=row===0||row===6?3:row===1||row===5?1:0;
+    for(let col=lo;col<9-lo;col++){
+      const shade= row>=5||col>=7?0:row>=3||col>=5?1: noise(seed+row*19+col)>0.76?3:2;
+      ctx.fillStyle=colors[shade];ctx.fillRect(col*u,row*u,u,u);
     }
   }
   ctx.restore();
-  // Physical guardrail and repeated floodlight fixtures beyond the road edges.
-  if (!track.streetWalls)
-    for (const side of [-1, 1]) {
-      ctx.beginPath();
-      samples.forEach((s, i) => {
-        const p = offset(s, side * (s.halfWidth + 2.75));
-        if (i === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      });
-      ctx.strokeStyle = "#0c151a";
-      ctx.lineWidth = 0.92;
-      ctx.stroke();
-      ctx.strokeStyle = "#5b6e70";
-      ctx.lineWidth = 0.34;
-      ctx.stroke();
-    }
-  for (let s = -28; s <= track.finishS + 90; s += 35) {
-    const p = trackToWorld(track, s, 0),
-      side = Math.floor((s + 28) / 35) % 2 === 0 ? -1 : 1;
-    const source = trackToWorld(track, s, side * (p.halfWidth + 3.2));
-    ctx.save();
-    ctx.translate(source.x, source.y);
-    ctx.rotate(source.heading);
-    const warm = side === 1;
-    // Mast shadow, arm, and four warm/cool floodlight cells.
-    ctx.fillStyle = "rgba(4,8,12,.55)";
-    ctx.fillRect(0.35, -0.2, 1.6, 1.8);
-    ctx.fillStyle = "#637782";
-    ctx.fillRect(-0.14, -0.14, 0.28, side * 1.1);
-    ctx.fillStyle = "#121b23";
-    ctx.fillRect(-0.95, -0.42, 1.9, 0.85);
-    for (let i = 0; i < 4; i++) {
-      ctx.fillStyle = warm ? "#f2c38e" : "#cceaf3";
-      ctx.fillRect(-0.8 + i * 0.43, -0.27, 0.32, 0.55);
-    }
-    pool(ctx, 0, 0, 3.4, warm, track.isWet);
-    ctx.restore();
-  }
-  // Subtle racing rubber groove
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i += 4) {
-    const s = samples[i];
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.strokeStyle = track.isWet
-    ? "rgba(4, 11, 18, 0.16)"
-    : "rgba(0, 0, 0, 0.14)";
-  ctx.lineWidth = 6.2;
-  ctx.stroke();
-
-  // Faint precision telemetry distance ticks every 25m
-  for (let s = 25; s < track.finishS; s += 25) {
-    const pt = trackToWorld(track, s, 0);
-    const nx = -Math.sin(pt.heading);
-    const ny = Math.cos(pt.heading);
-    const isMajor = s % 50 === 0;
-    ctx.beginPath();
-    ctx.moveTo(
-      pt.x - nx * (pt.halfWidth - 0.5),
-      pt.y - ny * (pt.halfWidth - 0.5),
-    );
-    ctx.lineTo(
-      pt.x + nx * (pt.halfWidth - 0.5),
-      pt.y + ny * (pt.halfWidth - 0.5),
-    );
-    ctx.strokeStyle = isMajor
-      ? "rgba(255, 255, 255, 0.075)"
-      : "rgba(255, 255, 255, 0.03)";
-    ctx.lineWidth = isMajor ? 0.16 : 0.1;
-    ctx.stroke();
-  }
-
-  // Subtle center reference hair-dashes
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i += 4) {
-    const s = samples[i];
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.setLineDash([3, 9]);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
-  ctx.lineWidth = 0.18;
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // High-contrast pit-wall apex curbs (signal vermilion #FF3B30 + warm off-white #E8EBF0)
-  for (let i = 0; i < samples.length - 4; i += 4) {
-    const s0 = samples[i];
-    const s1 = samples[i + 4];
-    if (Math.abs(s0.curvature) < 0.0028) continue;
-    const isRed = Math.floor(i / 4) % 2 === 0;
-    const curbColor = isRed ? "#c34c42" : "#bdc9cd";
-    for (const side of [-1, 1] as const) {
-      const nx0 = -Math.sin(s0.heading) * side;
-      const ny0 = Math.cos(s0.heading) * side;
-      const nx1 = -Math.sin(s1.heading) * side;
-      const ny1 = Math.cos(s1.heading) * side;
-      ctx.beginPath();
-      ctx.moveTo(
-        s0.x + nx0 * (s0.halfWidth + 0.5),
-        s0.y + ny0 * (s0.halfWidth + 0.5),
-      );
-      ctx.lineTo(
-        s1.x + nx1 * (s1.halfWidth + 0.5),
-        s1.y + ny1 * (s1.halfWidth + 0.5),
-      );
-      ctx.strokeStyle = curbColor;
-      ctx.lineWidth = 1.15;
-      ctx.stroke();
-    }
-  }
-
-  // Concrete street walls (Monaco / Baku / Las Vegas)
-  if (track.streetWalls) {
-    for (const side of [-1, 1] as const) {
-      ctx.beginPath();
-      for (let i = 0; i < samples.length; i += 2) {
-        const s = samples[i];
-        const nx = -Math.sin(s.heading) * side;
-        const ny = Math.cos(s.heading) * side;
-        const x = s.x + nx * (s.halfWidth + 0.85);
-        const y = s.y + ny * (s.halfWidth + 0.85);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+}
+function drawTrackside(ctx:CanvasRenderingContext2D,track:TrackDef,detail:boolean,p:Palette,lo:number,hi:number):void {
+  for(let s=Math.max(-48,Math.ceil(lo/12)*12);s<Math.min(track.finishS+90,hi);s+=12){
+    const center=trackToWorld(track,s,0);
+    for(const side of [-1,1]){
+      const n=trackToWorld(track,s,side*(center.halfWidth+7.4));
+      ctx.save();ctx.translate(n.x,n.y);ctx.rotate(n.heading);
+      if(track.streetWalls){
+        const w=9+Math.floor(noise(s*17+side)*5),h=7+Math.floor(noise(s*31+side)*3);
+        // Strong blocky building silhouettes, flat cool shadows, original roof patterns.
+        ctx.fillStyle=p.shade;ctx.fillRect(-w/2+1,-h/2+side*1.8,w+1.5,h+1.5);
+        ctx.fillStyle=s%36===0?p.roof:"#e1c391";ctx.fillRect(-w/2,-h/2,w,h);
+        ctx.fillStyle="#8c6251";ctx.fillRect(-w/2,-h/2,w,.45);
+        ctx.fillStyle="#505e70";ctx.fillRect(-w/2+.6,-h/2+.6,w-1.2,1.3);
+        ctx.fillStyle="#d0e0dd";
+        for(let i=0;i<3;i++)ctx.fillRect(-w/2+1+i*2.1,-h/2+.8,1.2,.65);
+        ctx.fillStyle="#788e9d";ctx.fillRect(-w/2+1,h/2-2.2,2.4,1.4);
+        if(detail){ctx.fillStyle="#b8c6c2";ctx.fillRect(-w/2+1.2,h/2-2,2,.3);}
+        ctx.fillStyle=p.shade;ctx.fillRect(-w/2,side*16-h/2,w+2,h+4);
+        ctx.fillStyle=s%24===0?"#b9cad0":"#e0ad7d";ctx.fillRect(-w/2-.5,side*16-h/2-.5,w+1,h+3);
+        ctx.fillStyle="#748994";ctx.fillRect(-w/2+.4,side*16-h/2+.4,w-.6,h+1);
+      }else{
+        const y=side*(4+noise(s*17+side)*5);
+        // Small regularly spaced tree groups and geometric meadow patches give a speed reference.
+        ctx.fillStyle=p.grass;ctx.fillRect(-5,side*11-3,10,6);
+        ctx.fillStyle=p.shade;ctx.fillRect(-4,side*16-1,4,.6);
+        for(let i=0;i<(detail?4:2);i++){
+          const x=(noise(s*47+i*13+side)-.5)*11;
+          const d=y+side*(i*6+noise(s*81+i)*3);
+          blockTree(ctx,x,d,3.8+noise(s*7+i*11+side)*3.2,s*17+i*7+side);
+        }
+        if(detail&&s%36===0){
+          ctx.fillStyle="#e6c879";ctx.fillRect(-3,side*7-.6,1.1,1.2);ctx.fillRect(1.2,side*8-.5,.8,.9);
+        }
       }
-      ctx.strokeStyle = "#131e28";
-      ctx.lineWidth = 2.3;
-      ctx.stroke();
-      ctx.strokeStyle = "#677982";
-      ctx.lineWidth = 1.05;
-      ctx.stroke();
-      ctx.strokeStyle = "#aab9bb";
-      ctx.lineWidth = 0.16;
-      ctx.stroke();
-
-      ctx.setLineDash([2.4, 2.4]);
-      ctx.strokeStyle = "rgba(255, 176, 32, 0.72)";
-      ctx.lineWidth = 0.28;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.restore();
     }
   }
-
-  // Iridescent oil / low-grip patch (Red Bull Ring / Yas Marina)
-  if (track.oilPatch) {
-    const oil = track.oilPatch;
-    const midS = (oil.startS + oil.endS) * 0.5;
-    const lenS = oil.endS - oil.startS;
-    const pt = trackToWorld(track, midS, oil.dCenter);
-    ctx.save();
-    ctx.translate(pt.x, pt.y);
-    ctx.rotate(pt.heading);
-    const oilGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, lenS * 0.52);
-    oilGrad.addColorStop(0, "rgba(139, 92, 246, 0.26)");
-    oilGrad.addColorStop(0.45, "rgba(34, 211, 238, 0.18)");
-    oilGrad.addColorStop(0.75, "rgba(251, 191, 36, 0.12)");
-    oilGrad.addColorStop(1, "rgba(18, 21, 27, 0)");
-    ctx.fillStyle = oilGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, lenS * 0.5, oil.halfWidth, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(167, 139, 250, 0.35)";
-    ctx.setLineDash([1.2, 1.2]);
-    ctx.lineWidth = 0.18;
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
+}
+function stripePath(samples:TrackSample[],d:(sample:TrackSample)=>number):Path2D{
+  const path=new Path2D();
+  samples.forEach((s,i)=>{const q=offset(s,d(s));if(i===0)path.moveTo(q.x,q.y);else path.lineTo(q.x,q.y);});
+  return path;
+}
+function drawTrackSurface(ctx:CanvasRenderingContext2D,track:TrackDef,quality:VisualQuality,samples:TrackSample[]):void{
+  const p=palette(track),detail=quality!=="low",lo=samples[0].s,hi=samples.at(-1)!.s;
+  const road=ribbon(samples,0),apron=ribbon(samples,track.streetWalls?2.8:4.1);
+  ctx.save();
+  ctx.fillStyle=p.grass;ctx.fill(ribbon(samples,55));
+  drawTrackside(ctx,track,detail,p,lo,hi);
+  ctx.fillStyle=p.shade;ctx.fill(ribbon(samples,track.streetWalls?3.4:4.8));
+  ctx.fillStyle=p.shoulder;ctx.fill(apron);
+  ctx.fillStyle="#2e3544";ctx.fill(ribbon(samples,.55));
+  ctx.fillStyle=p.road;ctx.fill(road);
+  // Original three-lane highway markings. Paint only, never collision boundaries.
+  for(const side of [-1,1]){
+    ctx.strokeStyle=p.mark;ctx.lineWidth=.6;ctx.setLineDash([3.2,5.5]);
+    ctx.stroke(stripePath(samples,s=>side*s.halfWidth/3));
   }
-
+  ctx.setLineDash([]);
+  // Continuous road edge. Alternating red/cream stripes only at turns.
+  for(const side of [-1,1]){
+    ctx.strokeStyle="#f8ebc9";ctx.lineWidth=.48;
+    ctx.stroke(stripePath(samples,s=>side*(s.halfWidth+.16)));
+  }
+  for(let i=0;i<samples.length-4;i+=4){
+    const a=samples[i],b=samples[i+4];
+    if(Math.abs(a.curvature)<.0028)continue;
+    ctx.strokeStyle=(i/4)%2===0?"#d04f43":"#fff0ca";ctx.lineWidth=.92;
+    for(const side of [-1,1]){
+      const q=offset(a,side*(a.halfWidth+.65)),r=offset(b,side*(b.halfWidth+.65));
+      ctx.beginPath();ctx.moveTo(q.x,q.y);ctx.lineTo(r.x,r.y);ctx.stroke();
+    }
+  }
+  if(track.streetWalls){
+    for(const side of [-1,1]){
+      const path=stripePath(samples,s=>side*(s.halfWidth+.95));
+      ctx.strokeStyle="#303848";ctx.lineWidth=1.8;ctx.stroke(path);
+      ctx.strokeStyle="#e4dcbd";ctx.lineWidth=1.15;ctx.stroke(path);
+      ctx.strokeStyle="#b76b49";ctx.lineWidth=.38;ctx.setLineDash([2.5,2.5]);ctx.stroke(path);ctx.setLineDash([]);
+    }
+  }else{
+    // Guardposts and short striping scroll past the car as a clear speed cue.
+    for(let s=Math.max(-25,Math.ceil((lo+25)/7)*7-25);s<Math.min(track.finishS+70,hi);s+=7){
+      const w=trackToWorld(track,s,0).halfWidth;
+      for(const side of [-1,1]){
+        const q=trackToWorld(track,s,side*(w+2.8));
+        ctx.save();ctx.translate(q.x,q.y);ctx.rotate(q.heading);
+        ctx.fillStyle="#7f6848";ctx.fillRect(-.35,-.32,.9,.8);
+        ctx.fillStyle="#fff1cf";ctx.fillRect(-.4,-.35,.65,.65);
+        ctx.fillStyle="#d15b45";ctx.fillRect(-.24,-.24,.25,.42);ctx.restore();
+      }
+    }
+  }
+  // A bright, striped puddle edge identifies the legacy low-grip patch.
+  if(track.oilPatch){
+    const o=track.oilPatch;
+    const mid=trackToWorld(track,(o.startS+o.endS)/2,o.dCenter);
+    const len=o.endS-o.startS;
+    ctx.save();ctx.translate(mid.x,mid.y);ctx.rotate(mid.heading);
+    ctx.fillStyle="#28374c";ctx.fillRect(-len/2,-o.halfWidth,len,2*o.halfWidth);
+    ctx.fillStyle="#647ca3";ctx.fillRect(-len*.38,-o.halfWidth*.65,len*.7,o.halfWidth*.35);
+    ctx.fillStyle="#27314a";ctx.fillRect(-len*.36,o.halfWidth*.15,len*.6,o.halfWidth*.5);
+    ctx.strokeStyle="#ad9ac1";ctx.lineWidth=.21;ctx.setLineDash([1,.7]);ctx.strokeRect(-len/2,-o.halfWidth,len,2*o.halfWidth);ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -501,7 +205,7 @@ function drawTrackLabels(ctx: CanvasRenderingContext2D, track: TrackDef): void {
     ctx.strokeStyle="rgba(56,189,248,.72)";ctx.lineWidth=.22;ctx.setLineDash([.8,.55]);
     ctx.beginPath();ctx.moveTo(0,-p.halfWidth);ctx.lineTo(0,p.halfWidth);ctx.stroke();ctx.setLineDash([]);
     ctx.rotate(-p.heading);ctx.fillStyle="#101922";ctx.fillRect(-4.4,-2.8,8.8,1.8);
-    ctx.fillStyle="#7dd3fc";ctx.font="bold 1.1px monospace";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(`TURN ${index+1}/3`,0,-1.9);ctx.restore();
+    ctx.fillStyle="#7dd3fc";ctx.font="bold 1.1px monospace";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(`TURN ${index+1}/${track.sectors?.length??1}`,0,-1.9);ctx.restore();
   }
   for (const b of boards) {
     if (b.s < 20) continue;
@@ -544,16 +248,22 @@ export function drawCircuit(
   ctx: CanvasRenderingContext2D,
   track: TrackDef,
   quality: VisualQuality,
+  focusS=0,
 ): void {
+  const long=(track.sectors?.length??0)>3;
+  const chunk=long?Math.floor(Math.max(0,focusS)/450):0;
   let a = atlasCache.get(ctx);
-  if (!a || a.track !== track || a.quality !== quality) {
+  if (!a || a.track !== track || a.quality !== quality || a.chunk!==chunk) {
+    // Render only a padded stretch of the long course; one atlas per canvas,
+    // no 4.5km texture or growing memory as the player advances.
+    const samples=long?track.samples.filter(s=>s.s>=chunk*450-180&&s.s<=(chunk+1)*450+180):track.samples;
     const margin = 82;
-    const x = Math.min(...track.samples.map((s) => s.x)) - margin;
-    const y = Math.min(...track.samples.map((s) => s.y)) - margin;
-    const w = Math.max(...track.samples.map((s) => s.x)) + margin - x;
-    const h = Math.max(...track.samples.map((s) => s.y)) + margin - y;
+    const x = Math.min(...samples.map((s) => s.x)) - margin;
+    const y = Math.min(...samples.map((s) => s.y)) - margin;
+    const w = Math.max(...samples.map((s) => s.x)) + margin - x;
+    const h = Math.max(...samples.map((s) => s.y)) + margin - y;
     // Cap the backing store by preset, independent of device pixel ratio.
-    const desired = quality === "high" ? 6 : quality === "balanced" ? 4 : 2.8;
+    const desired = long?(quality==="high"?2.6:quality==="balanced"?2:1.4):quality === "high" ? 6 : quality === "balanced" ? 4 : 2.8;
     const cap =
       quality === "high"
         ? 3_145_728
@@ -570,11 +280,7 @@ export function drawCircuit(
     canvas.height = Math.max(1, Math.floor(h * p));
     const c = canvas.getContext("2d", { alpha: false });
     if (!c) return;
-    c.fillStyle = track.streetWalls
-      ? "#101a23"
-      : track.isWet
-        ? "#142128"
-        : "#16241f";
+    c.fillStyle = arcadeGround(track);
     c.fillRect(0, 0, canvas.width, canvas.height);
     c.setTransform(
       canvas.width / w,
@@ -584,15 +290,15 @@ export function drawCircuit(
       (-x * canvas.width) / w,
       (-y * canvas.height) / h,
     );
-    drawTrackSurface(c, track, quality);
+    drawTrackSurface(c, track, quality,samples);
     const edge = new Path2D();
     for (const side of [-1, 1])
-      track.samples.forEach((s, i) => {
+      samples.forEach((s, i) => {
         const p = offset(s, side * s.halfWidth);
         if (!i) edge.moveTo(p.x, p.y);
         else edge.lineTo(p.x, p.y);
       });
-    a = { canvas, track, quality, x, y, w, h, edge };
+    a = { canvas, track, quality, x, y, w, h, edge,chunk };
     atlasCache.set(ctx, a);
   }
   // Crop before drawing: no sampling or compositing of hundreds of invisible metres.
@@ -604,6 +310,7 @@ export function drawCircuit(
   if (right > left && bottom > top) {
     const sx = a.canvas.width / a.w,
       sy = a.canvas.height / a.h;
+    ctx.save();ctx.imageSmoothingEnabled=false;
     ctx.drawImage(
       a.canvas,
       (left - a.x) * sx,
@@ -615,6 +322,7 @@ export function drawCircuit(
       right - left,
       bottom - top,
     );
+    ctx.restore();
   }
   ctx.save();
   ctx.strokeStyle = "rgba(222,234,235,.86)";

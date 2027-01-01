@@ -23,7 +23,7 @@ export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "norma
     return { d: last.d, v: last.targetV };
   }
 
-  for (let step = 0; step < 3300; step++) {
+  for (let step = 0; step < (mode.kind==="daily"&&mode.route==="endurance"?12000:3300); step++) {
     if (sim.status === "finished" || sim.status === "crashed") break;
 
     const p = sim.player;
