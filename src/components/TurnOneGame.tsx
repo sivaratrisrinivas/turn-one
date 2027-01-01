@@ -38,6 +38,7 @@ import {
 } from "@/game/share";
 import { hashString } from "@/game/prng";
 import { renderSimulation } from "@/game/renderer";
+import { DEFAULT_RENDER_OPTIONS, QUALITY_DPR, type RenderOptions, type VisualQuality } from "@/game/circuitArt";
 import { TurnOneAudio } from "@/game/audio";
 import ChampionshipModal from "@/components/ChampionshipModal";
 import SwarmReplayModal from "@/components/SwarmReplayModal";
@@ -91,6 +92,28 @@ export default function TurnOneGame() {
   const [showTourModal, setShowTourModal] = useState<boolean>(false);
   const [showSwarmModal, setShowSwarmModal] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
+  const [visualQuality, setVisualQuality] = useState<VisualQuality>("high");
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const renderOptionsRef = useRef<RenderOptions>(DEFAULT_RENDER_OPTIONS);
+  useEffect(() => {
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReducedMotion(motion.matches);
+    update();
+    motion.addEventListener("change", update);
+    try {
+      const saved = localStorage.getItem("turn-one-visual-quality");
+      if (saved==="low"||saved==="balanced"||saved==="high") setVisualQuality(saved);
+      else if (window.matchMedia("(max-width: 640px)").matches) setVisualQuality("balanced");
+    } catch { /* Preferences are optional; the game works with storage denied. */ }
+    return () => motion.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    renderOptionsRef.current = {quality:visualQuality,reducedMotion};
+  }, [visualQuality,reducedMotion]);
+  const changeQuality = (quality: VisualQuality) => {
+    setVisualQuality(quality);
+    try { localStorage.setItem("turn-one-visual-quality",quality); } catch {}
+  };
   const [showGhosts, setShowGhosts] = useState<boolean>(true);
   const [copiedCard, setCopiedCard] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
@@ -480,7 +503,7 @@ export default function TurnOneGame() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showTourModal || showSwarmModal) return;
+      if (showTourModal || showSwarmModal || e.target instanceof HTMLSelectElement) return;
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key)) {
         e.preventDefault();
       }
@@ -528,6 +551,10 @@ export default function TurnOneGame() {
     let lastTime = performance.now();
     let accumulator = 0;
     let frameCounter = 0;
+    let lastRenderKey: string | undefined;
+    let lastRenderState: SimState | undefined;
+    let lastRenderSession: SessionState | undefined;
+    let lastChallenger: GhostReplay | null | undefined;
 
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -592,7 +619,8 @@ export default function TurnOneGame() {
 
       const canvas = canvasRef.current;
       if (canvas) {
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const options = renderOptionsRef.current;
+        const dpr = Math.min(QUALITY_DPR[options.quality], window.devicePixelRatio || 1);
         const rect = canvas.getBoundingClientRect();
         const w = Math.max(300, Math.floor(rect.width));
         const h = Math.max(300, Math.floor(rect.height));
@@ -600,8 +628,10 @@ export default function TurnOneGame() {
           canvas.width = Math.floor(w * dpr);
           canvas.height = Math.floor(h * dpr);
         }
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
+        const ctx = canvas.getContext("2d", { alpha: false });
+        const key = [w,h,dpr,sim.tick,sim.status,sim.hitStopTimer,options.quality,options.reducedMotion,showGhostsRef.current,challengerGhostRef.current?.label].join(":");
+        if (ctx && (sim.status==="running" || lastRenderState!==sim || lastRenderSession!==sessionRef.current || lastChallenger!==challengerGhostRef.current || lastRenderKey!==key)) {
+          lastRenderState=sim;lastRenderSession=sessionRef.current;lastChallenger=challengerGhostRef.current;lastRenderKey=key;
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           renderSimulation(
             ctx,
@@ -613,7 +643,9 @@ export default function TurnOneGame() {
             crashScarsRef.current,
             attemptGhostsRef.current,
             showGhostsRef.current,
-            challengerGhostRef.current
+            challengerGhostRef.current,
+            undefined,
+            options
           );
         }
       }
@@ -844,7 +876,7 @@ export default function TurnOneGame() {
         {/* Right: Non-essential controls — fade out completely (opacity-0 pointer-events-none) while driving! */}
         <div
           data-testid="hud-controls"
-          className={`flex items-center gap-3 transition-opacity duration-200 ${
+          className={`flex max-w-full flex-wrap items-center gap-2 sm:gap-3 transition-opacity duration-200 ${
             isDriving ? "pointer-events-none opacity-0" : "opacity-100"
           }`}
         >
@@ -868,7 +900,7 @@ export default function TurnOneGame() {
             </>
           )}
 
-          <nav aria-label="Track modes" className="flex items-center gap-1 font-mono">
+          <nav aria-label="Track modes" className="flex max-w-full flex-wrap items-center gap-1 font-mono">
             <button
               type="button"
               onClick={() => switchMode(getDailyMode(dateStr))}
@@ -1084,6 +1116,16 @@ export default function TurnOneGame() {
                 <span>STEER: ← → / A D</span>
                 <span>BRAKE: ↓ / S</span>
               </div>
+              <label className="mt-3 flex items-center justify-between border-t border-white/10 pt-3 font-mono text-[10px] tracking-widest text-slate-400">
+                VISUAL QUALITY
+                <select aria-label="Visual quality" data-testid="visual-quality" value={visualQuality}
+                  onChange={e=>{const v=e.currentTarget.value;if(v==="low"||v==="balanced"||v==="high")changeQuality(v);}}
+                  className="rounded border border-white/15 bg-[#16212a] px-2 py-1.5 text-slate-100">
+                  <option value="low">PERFORMANCE</option>
+                  <option value="balanced">BALANCED</option>
+                  <option value="high">CINEMATIC</option>
+                </select>
+              </label>
             </div>
           </div>
         )}
@@ -1340,6 +1382,7 @@ export default function TurnOneGame() {
         <SwarmReplayModal
           mode={mode}
           session={session}
+          renderOptions={{quality:visualQuality,reducedMotion}}
           onClose={() => setShowSwarmModal(false)}
         />
       )}

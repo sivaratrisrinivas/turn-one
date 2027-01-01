@@ -9,6 +9,7 @@ import {
 } from "@/game/engine";
 import { decodeInputStream, unpackInput } from "@/game/ghostCodec";
 import { renderSimulation } from "@/game/renderer";
+import type { RenderOptions } from "@/game/circuitArt";
 import { getTrack } from "@/game/tracks";
 import type {
   CrashScar,
@@ -21,10 +22,11 @@ import type {
 interface Props {
   mode: GameMode;
   session: SessionState;
+  renderOptions: RenderOptions;
   onClose: () => void;
 }
 
-export default function SwarmReplayModal({ mode, session, onClose }: Props) {
+export default function SwarmReplayModal({ mode, session, renderOptions, onClose }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [playing, setPlaying] = useState<boolean>(true);
   const [slowMo, setSlowMo] = useState<boolean>(false);
@@ -182,7 +184,7 @@ export default function SwarmReplayModal({ mode, session, onClose }: Props) {
           canvas.width = w;
           canvas.height = h;
         }
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", { alpha: false });
         if (ctx) {
           const sim = simCacheRef.current;
           // Show crash scars dynamically at the exact tick each swarm ghost wrecks
@@ -215,7 +217,8 @@ export default function SwarmReplayModal({ mode, session, onClose }: Props) {
               speedKmh: Math.round(sim.player.v * 3.6),
               time: tickRef.current * DT,
               position: sim.position,
-            }
+            },
+            renderOptions
           );
         }
       }
@@ -225,7 +228,7 @@ export default function SwarmReplayModal({ mode, session, onClose }: Props) {
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [replayBundle, seekToTick, session.bestPath, session.unlockedChalkS, track.name]);
+  }, [replayBundle, seekToTick, session.bestPath, session.unlockedChalkS, track.name, renderOptions.quality, renderOptions.reducedMotion]);
 
   const handleSaveClip = useCallback(() => {
     setExportError(null);

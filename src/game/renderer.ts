@@ -1,5 +1,4 @@
 import type {
-  AiCarState,
   Archetype,
   ChalkArrow,
   CrashScar,
@@ -7,7 +6,8 @@ import type {
   SimState,
   TrackDef,
 } from "./types.ts";
-import { trackToWorld } from "./tracks.ts";
+import { drawCircuit, DEFAULT_RENDER_OPTIONS, type RenderOptions } from "./circuitArt.ts";
+import { drawCarBody, drawCarLights, drawContactShadow } from "./carArt.ts";
 
 const PX_PER_METER = 10.5;
 
@@ -18,256 +18,6 @@ const TELEMETRY_COLORS: Record<Archetype, string> = {
   "spinout-hazard": "#ff6b35",
   "clean-leader": "#34d399",
 };
-
-function drawTrackSurface(ctx: CanvasRenderingContext2D, track: TrackDef): void {
-  const samples = track.samples;
-  const leftEdge: { x: number; y: number }[] = [];
-  const rightEdge: { x: number; y: number }[] = [];
-
-  for (let i = 0; i < samples.length; i += 2) {
-    const s = samples[i];
-    const nx = -Math.sin(s.heading);
-    const ny = Math.cos(s.heading);
-    leftEdge.push({ x: s.x - nx * s.halfWidth, y: s.y - ny * s.halfWidth });
-    rightEdge.push({ x: s.x + nx * s.halfWidth, y: s.y + ny * s.halfWidth });
-  }
-
-  ctx.save();
-
-  // Runoff / barrier apron
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i += 2) {
-    const s = samples[i];
-    const nx = -Math.sin(s.heading);
-    const ny = Math.cos(s.heading);
-    const x = s.x - nx * (s.halfWidth + 3.6);
-    const y = s.y - ny * (s.halfWidth + 3.6);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  for (let i = samples.length - 1; i >= 0; i -= 2) {
-    const s = samples[i];
-    const nx = -Math.sin(s.heading);
-    const ny = Math.cos(s.heading);
-    ctx.lineTo(s.x + nx * (s.halfWidth + 3.6), s.y + ny * (s.halfWidth + 3.6));
-  }
-  ctx.closePath();
-  ctx.fillStyle = track.isWet ? "#0d1118" : "#101319";
-  ctx.fill();
-
-  // Main dark wet-sheen night tarmac ribbon
-  ctx.beginPath();
-  for (let i = 0; i < leftEdge.length; i++) {
-    if (i === 0) ctx.moveTo(leftEdge[i].x, leftEdge[i].y);
-    else ctx.lineTo(leftEdge[i].x, leftEdge[i].y);
-  }
-  for (let i = rightEdge.length - 1; i >= 0; i--) {
-    ctx.lineTo(rightEdge[i].x, rightEdge[i].y);
-  }
-  ctx.closePath();
-  ctx.fillStyle = track.isWet ? "#0f141d" : "#12151b";
-  ctx.fill();
-
-  // Overhead track floodlight pools spaced every 48m along the circuit
-  for (let s = 0; s <= track.finishS + 40; s += 48) {
-    const pt = trackToWorld(track, s, 0);
-    const rad = track.isWet ? 24 : 21;
-    const grad = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, rad);
-    grad.addColorStop(
-      0,
-      track.isWet ? "rgba(186, 224, 255, 0.11)" : "rgba(226, 236, 255, 0.068)"
-    );
-    grad.addColorStop(0.55, "rgba(180, 205, 245, 0.025)");
-    grad.addColorStop(1, "rgba(18, 21, 27, 0)");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, rad, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Specular wet reflection band on Rainy Chicane
-    if (track.isWet) {
-      ctx.save();
-      ctx.translate(pt.x, pt.y);
-      ctx.rotate(pt.heading);
-      ctx.fillStyle = "rgba(148, 205, 255, 0.055)";
-      ctx.fillRect(-10, -2.4, 20, 4.8);
-      ctx.restore();
-    }
-  }
-
-  // Subtle racing rubber groove
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i += 4) {
-    const s = samples[i];
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.strokeStyle = track.isWet
-    ? "rgba(120, 185, 235, 0.075)"
-    : "rgba(255, 255, 255, 0.028)";
-  ctx.lineWidth = 6.2;
-  ctx.stroke();
-
-  // Faint precision telemetry distance ticks every 25m
-  for (let s = 25; s < track.finishS; s += 25) {
-    const pt = trackToWorld(track, s, 0);
-    const nx = -Math.sin(pt.heading);
-    const ny = Math.cos(pt.heading);
-    const isMajor = s % 50 === 0;
-    ctx.beginPath();
-    ctx.moveTo(pt.x - nx * (pt.halfWidth - 0.5), pt.y - ny * (pt.halfWidth - 0.5));
-    ctx.lineTo(pt.x + nx * (pt.halfWidth - 0.5), pt.y + ny * (pt.halfWidth - 0.5));
-    ctx.strokeStyle = isMajor
-      ? "rgba(255, 255, 255, 0.075)"
-      : "rgba(255, 255, 255, 0.03)";
-    ctx.lineWidth = isMajor ? 0.16 : 0.1;
-    ctx.stroke();
-  }
-
-  // Subtle center reference hair-dashes
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i += 4) {
-    const s = samples[i];
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  }
-  ctx.setLineDash([3, 9]);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
-  ctx.lineWidth = 0.18;
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // High-contrast pit-wall apex curbs (signal vermilion #FF3B30 + warm off-white #E8EBF0)
-  for (let i = 0; i < samples.length - 4; i += 4) {
-    const s0 = samples[i];
-    const s1 = samples[i + 4];
-    if (Math.abs(s0.curvature) < 0.0028) continue;
-    const isRed = Math.floor(i / 4) % 2 === 0;
-    const curbColor = isRed ? "#FF3B30" : "#E8EBF0";
-    for (const side of [-1, 1] as const) {
-      const nx0 = -Math.sin(s0.heading) * side;
-      const ny0 = Math.cos(s0.heading) * side;
-      const nx1 = -Math.sin(s1.heading) * side;
-      const ny1 = Math.cos(s1.heading) * side;
-      ctx.beginPath();
-      ctx.moveTo(s0.x + nx0 * (s0.halfWidth + 0.5), s0.y + ny0 * (s0.halfWidth + 0.5));
-      ctx.lineTo(s1.x + nx1 * (s1.halfWidth + 0.5), s1.y + ny1 * (s1.halfWidth + 0.5));
-      ctx.strokeStyle = curbColor;
-      ctx.lineWidth = 1.15;
-      ctx.stroke();
-    }
-  }
-
-  // Crisp track boundary lines
-  ctx.beginPath();
-  for (let i = 0; i < leftEdge.length; i++) {
-    if (i === 0) ctx.moveTo(leftEdge[i].x, leftEdge[i].y);
-    else ctx.lineTo(leftEdge[i].x, leftEdge[i].y);
-  }
-  ctx.strokeStyle = "rgba(232, 235, 240, 0.78)";
-  ctx.lineWidth = 0.28;
-  ctx.stroke();
-
-  ctx.beginPath();
-  for (let i = 0; i < rightEdge.length; i++) {
-    if (i === 0) ctx.moveTo(rightEdge[i].x, rightEdge[i].y);
-    else ctx.lineTo(rightEdge[i].x, rightEdge[i].y);
-  }
-  ctx.stroke();
-
-  // Illuminated pit-wall braking distance boards (150M / 100M / 50M)
-  const boards = [
-    { s: track.apexS - 150, label: "150M" },
-    { s: track.apexS - 100, label: "100M" },
-    { s: track.apexS - 50, label: "50M" },
-  ];
-  for (const b of boards) {
-    if (b.s < 20) continue;
-    const hw = trackToWorld(track, b.s, 0).halfWidth;
-    const w = trackToWorld(track, b.s, -(hw + 2.65));
-    ctx.save();
-    ctx.translate(w.x, w.y);
-    ctx.fillStyle = "#161a22";
-    ctx.strokeStyle = "rgba(255, 176, 32, 0.55)";
-    ctx.lineWidth = 0.16;
-    ctx.fillRect(-2.1, -0.95, 4.2, 1.9);
-    ctx.strokeRect(-2.1, -0.95, 4.2, 1.9);
-    ctx.fillStyle = "#ffb020";
-    ctx.font = "bold 1.15px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(b.label, 0, 0.08);
-    ctx.restore();
-  }
-
-
-  // Concrete street walls (Monaco / Baku / Las Vegas)
-  if (track.streetWalls) {
-    for (const side of [-1, 1] as const) {
-      ctx.beginPath();
-      for (let i = 0; i < samples.length; i += 2) {
-        const s = samples[i];
-        const nx = -Math.sin(s.heading) * side;
-        const ny = Math.cos(s.heading) * side;
-        const x = s.x + nx * (s.halfWidth + 0.85);
-        const y = s.y + ny * (s.halfWidth + 0.85);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = "#475569";
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-
-      ctx.setLineDash([2.4, 2.4]);
-      ctx.strokeStyle = "rgba(255, 176, 32, 0.72)";
-      ctx.lineWidth = 0.28;
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-  }
-
-  // Iridescent oil / low-grip patch (Red Bull Ring / Yas Marina)
-  if (track.oilPatch) {
-    const oil = track.oilPatch;
-    const midS = (oil.startS + oil.endS) * 0.5;
-    const lenS = oil.endS - oil.startS;
-    const pt = trackToWorld(track, midS, oil.dCenter);
-    ctx.save();
-    ctx.translate(pt.x, pt.y);
-    ctx.rotate(pt.heading);
-    const oilGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, lenS * 0.52);
-    oilGrad.addColorStop(0, "rgba(139, 92, 246, 0.26)");
-    oilGrad.addColorStop(0.45, "rgba(34, 211, 238, 0.18)");
-    oilGrad.addColorStop(0.75, "rgba(251, 191, 36, 0.12)");
-    oilGrad.addColorStop(1, "rgba(18, 21, 27, 0)");
-    ctx.fillStyle = oilGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, lenS * 0.5, oil.halfWidth, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(167, 139, 250, 0.35)";
-    ctx.setLineDash([1.2, 1.2]);
-    ctx.lineWidth = 0.18;
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-  }
-
-  // Checkered finish gantry line
-  const fin = trackToWorld(track, track.finishS, 0);
-  const squares = 16;
-  const sqW = (fin.halfWidth * 2) / squares;
-  ctx.save();
-  ctx.translate(fin.x, fin.y);
-  ctx.rotate(fin.heading + Math.PI / 2);
-  for (let row = 0; row < 2; row++) {
-    for (let col = 0; col < squares; col++) {
-      ctx.fillStyle = (row + col) % 2 === 0 ? "#E8EBF0" : "#0B0D10";
-      ctx.fillRect(-fin.halfWidth + col * sqW, -1.1 + row * 1.1, sqW, 1.1);
-    }
-  }
-  ctx.restore();
-  ctx.restore();
-}
 
 function drawCrashScars(ctx: CanvasRenderingContext2D, scars: CrashScar[]): void {
   if (scars.length === 0) return;
@@ -325,7 +75,8 @@ function drawCrashScars(ctx: CanvasRenderingContext2D, scars: CrashScar[]): void
 function drawTelemetryVectors(
   ctx: CanvasRenderingContext2D,
   arrows: ChalkArrow[],
-  unlockedChalkS: number
+  unlockedChalkS: number,
+  inView: (x:number,y:number,r:number)=>boolean
 ): void {
   if (unlockedChalkS <= 0) return;
 
@@ -333,7 +84,7 @@ function drawTelemetryVectors(
   for (const arrow of arrows) {
     if (arrow.startS > unlockedChalkS) continue;
     const visiblePts = arrow.points.filter((p) => p.s <= unlockedChalkS);
-    if (visiblePts.length < 2) continue;
+    if (visiblePts.length < 2 || !visiblePts.some(p=>inView(p.x,p.y,12))) continue;
 
     const color = TELEMETRY_COLORS[arrow.archetype];
     ctx.strokeStyle = color;
@@ -463,56 +214,6 @@ function drawBestLine(
   ctx.restore();
 }
 
-function drawCarLights(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  heading: number,
-  isBraking: boolean,
-  isPlayer: boolean
-): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(heading);
-
-  // Forward headlight cone illuminating the night tarmac
-  const beamLen = isPlayer ? 24 : 13.5;
-  const beamHalfEnd = isPlayer ? 5.6 : 3.2;
-  const grad = ctx.createLinearGradient(1.8, 0, 1.8 + beamLen, 0);
-  if (isPlayer) {
-    grad.addColorStop(0, "rgba(240, 249, 255, 0.34)");
-    grad.addColorStop(0.45, "rgba(210, 232, 255, 0.14)");
-    grad.addColorStop(1, "rgba(180, 215, 255, 0)");
-  } else {
-    grad.addColorStop(0, "rgba(255, 244, 218, 0.2)");
-    grad.addColorStop(0.55, "rgba(255, 232, 190, 0.07)");
-    grad.addColorStop(1, "rgba(255, 220, 170, 0)");
-  }
-
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.moveTo(1.9, -0.75);
-  ctx.lineTo(1.9 + beamLen, -beamHalfEnd);
-  ctx.lineTo(1.9 + beamLen, beamHalfEnd);
-  ctx.lineTo(1.9, 0.75);
-  ctx.closePath();
-  ctx.fill();
-
-  // Vivid ruby brake-light bloom washing behind rear wing
-  if (isBraking) {
-    const bGrad = ctx.createRadialGradient(-2.6, 0, 0.3, -4.4, 0, 6.2);
-    bGrad.addColorStop(0, "rgba(255, 42, 59, 0.62)");
-    bGrad.addColorStop(0.45, "rgba(255, 42, 59, 0.22)");
-    bGrad.addColorStop(1, "rgba(255, 42, 59, 0)");
-    ctx.fillStyle = bGrad;
-    ctx.beginPath();
-    ctx.arc(-4.2, 0, 6.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.restore();
-}
-
 function drawGhostCar(
   ctx: CanvasRenderingContext2D,
   ghost: GhostReplay,
@@ -562,8 +263,6 @@ function drawGhostCar(
     ? "rgba(34, 211, 238, 0.24)"
     : "rgba(52, 211, 153, 0.16)";
 
-  ctx.shadowColor = strokeCol;
-  ctx.shadowBlur = isChallenger ? 1.8 : 0.9;
   ctx.fillStyle = fillCol;
   ctx.strokeStyle = strokeCol;
   ctx.lineWidth = isChallenger ? 0.24 : 0.18;
@@ -626,7 +325,8 @@ function drawSculptedCar(
   isPlayer: boolean,
   isSpinning: boolean,
   archetype: Archetype | "player",
-  boostActive: boolean = false
+  boostActive: boolean = false,
+  light: number = 0
 ): void {
   ctx.save();
   ctx.translate(x, y);
@@ -659,87 +359,24 @@ function drawSculptedCar(
     ctx.restore();
   }
 
-  if (isPlayer) {
-    ctx.shadowColor = boostActive
-      ? "rgba(253, 224, 71, 0.85)"
-      : "rgba(232, 235, 240, 0.45)";
-    ctx.shadowBlur = boostActive ? 2.4 : 1.2;
-  }
-
-  // Four matte slick tires with subtle rim edge
-  ctx.fillStyle = "#06080b";
-  ctx.fillRect(0.82, -1.24, 0.98, 0.44);
-  ctx.fillRect(0.82, 0.8, 0.98, 0.44);
-  ctx.fillRect(-1.78, -1.26, 1.08, 0.48);
-  ctx.fillRect(-1.78, 0.78, 1.08, 0.48);
-
-  // Front wing with endplates
-  ctx.fillStyle = boostActive ? "#FDE047" : accentColor;
-  ctx.fillRect(1.82, -1.14, 0.44, 2.28);
-  ctx.fillStyle = "#0B0D10";
-  ctx.fillRect(1.74, -1.18, 0.56, 0.14);
-  ctx.fillRect(1.74, 1.04, 0.56, 0.14);
-
-  // Sculpted F1 / GT tapered fuselage + sidepods
-  ctx.fillStyle = bodyColor;
-  ctx.beginPath();
-  ctx.moveTo(2.26, 0); // Nose tip
-  ctx.lineTo(1.25, -0.44);
-  ctx.lineTo(0.45, -0.96); // Front sidepod shoulder
-  ctx.lineTo(-1.15, -0.92); // Rear sidepod taper
-  ctx.lineTo(-2.05, -0.58);
-  ctx.lineTo(-2.05, 0.58);
-  ctx.lineTo(-1.15, 0.92);
-  ctx.lineTo(0.45, 0.96);
-  ctx.lineTo(1.25, 0.44);
-  ctx.closePath();
-  ctx.fill();
-
-  // Subtle top metallic edge highlight
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
-  ctx.lineWidth = 0.1;
-  ctx.stroke();
-
-  // Archetype nose stripe cue (e.g., divebomber signal orange, spinout hazard amber)
-  if (archetype === "inside-divebomber") {
-    ctx.fillStyle = "#FFB020";
-    ctx.fillRect(0.95, -0.18, 1.05, 0.36);
-  } else if (archetype === "spinout-hazard") {
-    ctx.fillStyle = "#FFB020";
-    ctx.fillRect(-1.45, -0.78, 0.35, 1.56);
-  }
-
-  // Dark cockpit canopy + halo
-  ctx.fillStyle = "#090d14";
-  ctx.beginPath();
-  ctx.ellipse(-0.15, 0, 0.72, 0.38, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Rear wing with DRS flap line
-  ctx.fillStyle = "#0E1116";
-  ctx.fillRect(-2.34, -1.06, 0.48, 2.12);
-  ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
-  ctx.fillRect(-2.05, -1.02, 0.1, 2.04);
-
-  // Vivid ruby brake-light bar
-  if (isBraking) {
-    ctx.shadowColor = "#FF2A3B";
-    ctx.shadowBlur = 1.8;
-    ctx.fillStyle = "#FF2A3B";
-    ctx.fillRect(-2.42, -0.82, 0.22, 1.64);
-  }
-
+  drawCarBody(ctx, bodyColor, accentColor, archetype, isBraking, boostActive, light);
   ctx.restore();
 
   // Crisp upright monospace car number
   ctx.font = isPlayer ? "bold 1.2px monospace" : "bold 1.15px monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = isPlayer ? "#0B0D10" : "#FFFFFF";
+  ctx.fillStyle = "#FFFFFF";
   ctx.strokeStyle = "rgba(11, 13, 16, 0.85)";
   ctx.lineWidth = 0.26;
-  if (!isPlayer) ctx.strokeText(label, 0, 0.04);
-  ctx.fillText(label, 0, 0.04);
+  if(isPlayer) {
+    // Crisp player tag below the body, no black-on-black cockpit text.
+    ctx.font = "bold 1.0px monospace";
+    ctx.strokeText(label, 0, 3.1);
+    ctx.fillText(label, 0, 3.1);
+  } else {
+    ctx.strokeText(label, 0, 0.04);ctx.fillText(label, 0, 0.04);
+  }
 
   ctx.restore();
 }
@@ -755,17 +392,18 @@ export function renderSimulation(
   attemptGhosts: GhostReplay[],
   showAttemptGhosts: boolean,
   challengerGhost: GhostReplay | null,
-  replayWatermark?: { title: string; speedKmh: number; time: number; position: number }
+  replayWatermark?: { title: string; speedKmh: number; time: number; position: number },
+  options: RenderOptions = DEFAULT_RENDER_OPTIONS
 ): void {
   // Matte carbon-slate surround
-  ctx.fillStyle = "#0B0D10";
+  ctx.fillStyle = state.track.streetWalls ? "#101a23" : state.track.isWet ? "#142128" : "#16241f";
   ctx.fillRect(0, 0, width, height);
 
   ctx.save();
 
   let shakeX = 0;
   let shakeY = 0;
-  if (state.camera.shakeTimer > 0) {
+  if (!options.reducedMotion && state.camera.shakeTimer > 0) {
     const mag = state.camera.shakeIntensity * (state.camera.shakeTimer / 0.28);
     shakeX = Math.sin(state.camera.shakeTimer * 95) * mag;
     shakeY = Math.cos(state.camera.shakeTimer * 120) * mag;
@@ -775,13 +413,30 @@ export function renderSimulation(
     PX_PER_METER *
     state.camera.zoom *
     Math.min(1.15, Math.max(0.75, Math.min(width, height) / 720));
-  ctx.translate(width * 0.5 + shakeX, height * 0.74 + shakeY);
+  const anchorY = Math.min(height * 0.74, height - 38 - (state.player.y-state.camera.y)*scale);
+  ctx.translate(width * 0.5 + shakeX, anchorY + shakeY);
   ctx.scale(scale, scale);
   ctx.translate(-state.camera.x, -state.camera.y);
 
   // 1. Track surface, floodlights, curbs, distance boards, finish gantry
-  drawTrackSurface(ctx, state.track);
+  drawCircuit(ctx, state.track, options.quality);
 
+  // Emission belongs below telemetry and solid cars, so clues stay legible.
+  const inView = (x:number,y:number,r:number) =>
+    Math.abs(x-state.camera.x) < width/(2*scale)+r &&
+    y > state.camera.y-anchorY/scale-r &&
+    y < state.camera.y+(height-anchorY)/scale+r;
+  const visibleCars=state.aiCars.filter(car=>inView(car.x,car.y,27));
+  for (const car of visibleCars) {
+    drawCarLights(ctx,car.x,car.y,car.heading,car.isBraking,false,state.track.isWet);
+  }
+  drawCarLights(ctx,state.player.x,state.player.y,state.player.heading,state.player.isBraking,true,state.track.isWet);
+  for(const car of visibleCars)drawContactShadow(ctx,car.x,car.y,car.heading);
+  drawContactShadow(ctx,state.player.x,state.player.y,state.player.heading);
+  const lamp = (s:number) => {
+    const phase=((s+28)%35+35)%35;
+    return Math.exp(-Math.pow(Math.min(phase,35-phase)/10,2));
+  };
   // 2. Permanent crash scars (dark rubber skidmarks + X1/X2/X3 markers)
   drawCrashScars(ctx, crashScars);
 
@@ -790,7 +445,7 @@ export function renderSimulation(
 
   // 4. Burned phosphor-amber telemetry vectors (unlocked on crash, or dynamic 200m preview in Gauntlet)
   const effectiveChalkS = state.gauntlet ? state.player.s + 205 : unlockedChalkS;
-  drawTelemetryVectors(ctx, state.chalkArrows, effectiveChalkS);
+  drawTelemetryVectors(ctx, state.chalkArrows, effectiveChalkS, inView);
 
 
   // 4b. Mid-pack chain-reaction telemetry zone (unlocked with chalk) + live impact debris
@@ -837,19 +492,6 @@ export function renderSimulation(
     }
   }
 
-  // 5. Dynamic headlight cones & ruby brake-light blooms (cast onto dark tarmac)
-  for (const car of state.aiCars as AiCarState[]) {
-    drawCarLights(ctx, car.x, car.y, car.heading, car.isBraking, false);
-  }
-  drawCarLights(
-    ctx,
-    state.player.x,
-    state.player.y,
-    state.player.heading,
-    state.player.isBraking,
-    true
-  );
-
   // 6. Phosphor-green multi-attempt ghosts + electric cyan challenger ghost
   if (showAttemptGhosts) {
     for (const ghost of attemptGhosts) {
@@ -861,7 +503,7 @@ export function renderSimulation(
   }
 
   // 7. 15 AI Sculpted Silhouettes
-  for (const car of state.aiCars as AiCarState[]) {
+  for (const car of visibleCars) {
     drawSculptedCar(
       ctx,
       car.x,
@@ -873,13 +515,15 @@ export function renderSimulation(
       car.isBraking,
       false,
       car.isSpinning,
-      car.archetype
+      car.archetype,
+      false,
+      lamp(car.s)
     );
   }
 
   // 8. Player Car (with 1.2s invulnerability flicker + cyan shield ring in Gauntlet)
   const isInvuln = Boolean(state.gauntlet && state.gauntlet.invulnTimer > 0);
-  const flickerHide = isInvuln && Math.floor(state.tick / 4) % 2 === 1;
+  const flickerHide = !options.reducedMotion && isInvuln && Math.floor(state.tick / 4) % 2 === 1;
   ctx.save();
   if (flickerHide) ctx.globalAlpha = 0.35;
   drawSculptedCar(
@@ -894,7 +538,8 @@ export function renderSimulation(
     true,
     false,
     "player",
-    state.player.boostTimer > 0
+    state.player.boostTimer > 0,
+    lamp(state.player.s)
   );
   if (isInvuln) {
     ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
@@ -962,15 +607,20 @@ export function renderSimulation(
       ctx.stroke();
     }
 
-    for (let i = 0; i < 12; i++) {
-      const ang = (Math.PI * 2 * i) / 12 + 0.25;
-      const len = 1.8 + (i % 3) * 1.2;
-      ctx.strokeStyle = i % 2 === 0 ? "#FFFFFF" : "#FF5500";
-      ctx.lineWidth = 0.24;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(ang) * 0.45, Math.sin(ang) * 0.45);
-      ctx.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
-      ctx.stroke();
+    const phase=1-Math.min(1,state.hitStopTimer/.18);
+    if(state.hitStopTimer>0 && !options.reducedMotion){
+      const flare=ctx.createRadialGradient(0,0,.1,0,0,4.6);
+      flare.addColorStop(0,`rgba(255,214,160,${.38*(1-phase)})`);
+      flare.addColorStop(1,"rgba(255,100,35,0)");
+      ctx.fillStyle=flare;ctx.fillRect(-5,-5,10,10);
+      ctx.globalAlpha=1-phase*.75;
+      for (let i=0;i<(options.quality==="low"?8:18);i++){
+        const ang=i*2.39996+.25,dist=.6+phase*(2.8+(i%5)*.6),len=1.1*(1-phase)+.25;
+        ctx.strokeStyle=i%3===0?"#fff4d6":i%3===1?"#ffb56a":"#ff6535";
+        ctx.lineWidth=.13+(i%3)*.035;
+        ctx.beginPath();ctx.moveTo(Math.cos(ang)*dist,Math.sin(ang)*dist);
+        ctx.lineTo(Math.cos(ang)*(dist+len),Math.sin(ang)*(dist+len));ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -979,13 +629,15 @@ export function renderSimulation(
 
   // Screen-space atmospheric & optical telemetry overlays
 
+  // Peripheral contrast is baked into the terrain; no full-screen vignette pass.
+
   // Fine diagonal rain streaks on Rainy Chicane
   if (state.track.isWet) {
     ctx.save();
     ctx.strokeStyle = "rgba(186, 224, 255, 0.16)";
     ctx.lineWidth = 1.1;
-    const t = state.time * 460;
-    for (let i = 0; i < 52; i++) {
+    const t = options.reducedMotion ? 0 : state.time * 460;
+    for (let i = 0; i < (options.quality === "low" ? 20 : 52); i++) {
       const rx = ((i * 97 + t * 0.35) % (width + 80)) - 40;
       const ry = ((i * 151 + t) % (height + 80)) - 40;
       ctx.beginPath();
@@ -997,7 +649,7 @@ export function renderSimulation(
   }
 
   // Subtle slipstream speed-line vignette while boostTimer > 0
-  if (state.player.boostTimer > 0 && state.status === "running") {
+  if (!options.reducedMotion && state.player.boostTimer > 0 && state.status === "running") {
     ctx.save();
     const bAlpha = Math.min(1, state.player.boostTimer / 0.35) * 0.22;
     const edgeGrad = ctx.createRadialGradient(
@@ -1018,7 +670,7 @@ export function renderSimulation(
   // Optical Shutter Snap on crash (brief 1-frame flash + corner viewfinder brackets)
   if (state.status === "crashed") {
     ctx.save();
-    if (state.hitStopTimer > 0.14) {
+    if (!options.reducedMotion && state.hitStopTimer > 0.14) {
       ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
       ctx.fillRect(0, 0, width, height);
     }
