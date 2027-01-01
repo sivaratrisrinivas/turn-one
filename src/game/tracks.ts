@@ -1,4 +1,4 @@
-import type { GameMode, OilPatch, TrackDef, TrackId, TrackSample } from "./types.ts";
+import type { GameMode, OilPatch, RaceSector, TrackDef, TrackId, TrackSample } from "./types.ts";
 import { hashString } from "./prng.ts";
 
 const EPOCH_UTC = Date.UTC(2026, 11, 26); // 2026-12-26 = TURN ONE #1
@@ -28,6 +28,7 @@ interface TrackBlueprint {
   apexS: number;
   curvatureFn: (s: number) => number;
   halfWidthFn: (s: number) => number;
+  sectors?: readonly RaceSector[];
 }
 
 function buildTrack(bp: TrackBlueprint): TrackDef {
@@ -103,6 +104,7 @@ function buildTrack(bp: TrackBlueprint): TrackDef {
     samples,
     sampleStep: step,
     minS,
+    sectors: bp.sectors,
   };
 }
 
@@ -360,6 +362,59 @@ export function getTrack(id: TrackId | string): TrackDef {
   return TRACK_CACHE[normalizeTrackId(id)];
 }
 
+// A daily circuit keeps the original corner, then adds two continuous, differently
+// shaped challenges. It is a different ruleset, not a mutation of legacy ghost tracks.
+const extendedCache = new Map<TrackId, TrackDef>();
+function buildExtendedTrack(trackId: TrackId): TrackDef {
+  const cached = extendedCache.get(trackId);
+  if (cached) return cached;
+  const bp = BLUEPRINTS.find(b => b.id === trackId);
+  if (!bp) throw new Error("Unknown daily circuit");
+  const first = bp.finishS;
+  const second = first + 450;
+  const finish = second + 460;
+  // Counter the initial turn direction; avoid curling back over the first section.
+  const initialDirection = Math.sign(bp.curvatureFn(bp.apexS)) || 1;
+  const secondApex = first + 155;
+  const thirdApex = second + 178;
+  const sectors: RaceSector[] = [
+    { name: "Opening corner", startS: 0, endS: first, apexS: bp.apexS, targetV: bp.isWet ? 49 : 53 },
+    { name: "Fast chicane", startS: first, endS: second, apexS: secondApex, targetV: bp.isWet ? 53 : 57 },
+    { name: "Final overtaking corner", startS: second, endS: finish, apexS: thirdApex, targetV: bp.isWet ? 51 : 55 },
+  ];
+  const t = buildTrack({
+    ...bp,
+    name: bp.name + " · Three Turns",
+    subtitle: "Opening corner → fast chicane → final overtaking corner",
+    finishS: finish,
+    parTimeMs: Math.round(finish / 62 * 1000),
+    sectors,
+    curvatureFn: s => s <= first ? bp.curvatureFn(s) :
+      s <= second ? initialDirection * (-.0105 * smoothBump(s, secondApex, 68) + .0105 * smoothBump(s, secondApex + 135, 62)) :
+      -initialDirection * .014 * smoothBump(s, thirdApex, 79),
+    halfWidthFn: s => {
+      if (s <= first) return bp.halfWidthFn(s);
+      const transition = Math.min(1, (s-first)/42);
+      const width = s <= second ? 11.2 - 1.15*smoothBump(s,secondApex+48,120) : 11.2 + .6*smoothBump(s,thirdApex,105);
+      return bp.halfWidthFn(first)*(1-transition) + width*transition;
+    },
+  });
+  extendedCache.set(trackId,t);
+  return t;
+}
+
+export function getModeTrack(mode: GameMode): TrackDef {
+  return mode.kind === "daily" && mode.route === "three-turn"
+    ? buildExtendedTrack(mode.trackId)
+    : getTrack(mode.trackId);
+}
+
+export function getTurnIndex(track: TrackDef, s: number): number {
+  const sectors=track.sectors;
+  if (!sectors) return 1;
+  return sectors.findIndex(sector=>s<sector.endS)+1 || sectors.length;
+}
+
 export function sampleTrack(track: TrackDef, s: number): TrackSample {
   const f = (s - track.minS) / track.sampleStep;
   const maxIdx = track.samples.length - 1;
@@ -403,7 +458,7 @@ export function getTodayDateStr(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function getDailyMode(dateStr: string): GameMode {
+export function getDailyMode(dateStr: string, route: "classic" | "three-turn" = "three-turn"): GameMode {
   const [y, m, d] = dateStr.split("-").map(Number);
   const utc = Date.UTC(y, (m || 1) - 1, d || 1);
   const dayNumber = Math.max(1, Math.floor((utc - EPOCH_UTC) / 86400000) + 1);
@@ -414,7 +469,8 @@ export function getDailyMode(dateStr: string): GameMode {
     dateStr,
     dayNumber,
     trackId,
-    seed: `daily-${dateStr}`,
+    seed: route === "classic" ? `daily-${dateStr}` : `daily-${dateStr}-three-turn-v1`,
+    route,
   };
 }
 
@@ -427,6 +483,11 @@ export function getPracticeMode(trackId: TrackId | string): GameMode {
     label: track.name,
     seed: `practice-${normalized}-v1`,
   };
+}
+
+export function getFreePracticeMode(trackId: TrackId | string = "monza-t1"): GameMode {
+  const normalized = normalizeTrackId(trackId);
+  return { kind: "free-practice", trackId: normalized, label: getTrack(normalized).name, seed: `practice-${normalized}-v1` };
 }
 
 export function getGauntletMode(seed: string = "gauntlet-v1"): GameMode {

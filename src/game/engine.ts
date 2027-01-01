@@ -13,7 +13,7 @@ import type {
   TrackDef,
 } from "./types.ts";
 import { createPrng, randRange } from "./prng.ts";
-import { CHAMPIONSHIP_TRACK_IDS, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
+import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
 import { packInput, unpackInput } from "./ghostCodec.ts";
 
 export const DT = 1 / 60;
@@ -68,8 +68,21 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
     { s: 155, d: d2, targetV: 68 },
     { s: track.apexS, d: d3, targetV: track.isWet ? 49 : 53 },
     { s: track.apexS + 95, d: d4, targetV: 63 },
-    { s: track.finishS + 30, d: d4 * 0.5, targetV: 71 },
   ];
+  if (track.sectors) {
+    // Repeat the learnable motif, with brake points and safe lateral setup for each corner.
+    for (const sector of track.sectors.slice(1)) {
+      const a = (rng() < .5 ? -1 : 1) * randRange(rng,2,3.6);
+      waypoints.push(
+        { s: sector.startS + 25, d: a * .35, targetV: 71 },
+        { s: sector.apexS - 60, d: -a, targetV: 68 },
+        { s: sector.apexS, d: a, targetV: sector.targetV },
+        { s: sector.apexS + 120, d: -a*.85, targetV: 63 },
+        { s: sector.endS - 25, d: a*.25, targetV: 71 },
+      );
+    }
+  }
+  waypoints.push({ s: track.finishS + 30, d: d4*.5, targetV: 71 });
 
   for (const wp of waypoints) {
     const hw = sampleTrack(track, wp.s).halfWidth;
@@ -107,7 +120,7 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
   const timeline: { s: number; d: number; v: number }[] = [];
   let s = 0;
   let v = PLAYER_START_V;
-  for (let tick = 0; tick <= 660; tick++) {
+  for (let tick = 0; tick <= (track.sectors ? 2400 : 660); tick++) {
     const ref = evalAtS(s);
     if (v < ref.targetV) {
       v = Math.min(ref.targetV, v + 22 * track.grip * DT);
@@ -165,11 +178,14 @@ function buildAiSpecs(
     const s0 = 17 + rankFromBack * 11.0 + randRange(rng, -1.0, 1.0);
 
     const targetFinishT = id === 1 ? 8.15 : 8.35 + (id - 1) * 0.16 + randRange(rng, -0.05, 0.05);
-    const baseSpeed = (track.finishS - s0) / targetFinishT;
+    // Spread passes throughout the full daily, not just the opening straight.
+    const desiredPassT = 2.0 + (15-id) * 1.29;
+    const passTarget = safe.evalAtTime(desiredPassT);
+    const baseSpeed = track.sectors ? Math.max(30, (passTarget.s - s0) / desiredPassT) : (track.finishS - s0) / targetFinishT;
 
     let bestT = 1.0;
     let bestDs = Infinity;
-    for (let tick = 10; tick <= 560; tick += 2) {
+    for (let tick = 10; tick <= (track.sectors ? 1920 : 560); tick += 2) {
       const t = tick * DT;
       const ref = safe.evalAtTime(t);
       const approxS = s0 + baseSpeed * t - (archetype === "early-braker" || archetype === "spinout-hazard" ? 6 : 0);
@@ -235,6 +251,7 @@ function buildAiSpecs(
       eventS,
       eventDuration,
       spinDir,
+      ...(track.sectors ? { corridor:{side:targetSide,waypoints:safe.waypoints} } : {}),
     };
 
     auditCorridorClearance(track, spec, safe, passRef.s, targetSide);
@@ -284,7 +301,7 @@ function auditCorridorClearance(
   for (let iter = 0; iter < 5; iter++) {
     let worstOverlap = 0;
     let pushSign = defaultSign || 1;
-    for (let tick = 0; tick <= 560; tick += 2) {
+    for (let tick = 0; tick <= (track.sectors ? 1920 : 560); tick += 2) {
       const t = tick * DT;
       const ref = safe.evalAtTime(t);
       const st = evaluateAiCar(track, spec, t);
@@ -378,6 +395,20 @@ export function evaluateAiCar(
     }
   }
 
+  if(spec.corridor) {
+    // Course-authored AI line: keep the planned passing corridor open. This is
+    // based on world distance, never on the player's actual position/input.
+    const {waypoints,side}=spec.corridor;
+    const look=s+10;
+    let lane=waypoints[waypoints.length-1].d;
+    if(look<=waypoints[0].s) lane=waypoints[0].d;
+    else for(let i=0;i<waypoints.length-1;i++){
+      const a=waypoints[i],b=waypoints[i+1];
+      if(look<=b.s){lane=a.d+(b.d-a.d)*smoothstep(a.s,b.s,look);break;}
+    }
+    const gap=spec.archetype==="spinout-hazard"?5.2:4.7;
+    d=side===1?Math.max(d,lane+gap):Math.min(d,lane-gap);
+  }
   const pt = trackToWorld(track, s, d);
   const clampedD = clamp(d, -(pt.halfWidth - 1.35), pt.halfWidth - 1.35);
   const world = clampedD === d ? pt : trackToWorld(track, s, clampedD);
@@ -436,7 +467,7 @@ export function createSimulation(
   mode: GameMode,
   launchQuality: LaunchQuality = "normal"
 ): SimState {
-  const track = getTrack(mode.trackId);
+  const track = getModeTrack(mode);
   const rng = createPrng(mode.seed);
   const safe = buildSafeCorridor(track, rng);
   const { specs: aiSpecs, chainReaction } = buildAiSpecs(track, rng, safe);

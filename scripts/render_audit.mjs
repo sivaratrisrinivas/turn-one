@@ -11,7 +11,8 @@ const port = Number(process.argv[3] || 4172);
 const page = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;overflow:hidden;background:#080b10}canvas{width:100vw;height:100vh;display:block}</style><canvas></canvas><script type="module">
 import {renderSimulation} from '/src/game/renderer.ts';
 import {createSimulation,stepSimulation,replayInputsToGhostFrames} from '/src/game/engine.ts';
-import {getPracticeMode,getGauntletMode,sampleTrack} from '/src/game/tracks.ts';
+import {getPracticeMode,getGauntletMode,getDailyMode,sampleTrack} from '/src/game/tracks.ts';
+import {encodeGhostChallenge} from '/src/game/ghostCodec.ts';
 const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
 let state,scars=[],best=[],ghosts=[],unlocked=0,quality='high',reduced=false,autopilot=true;
 function safeInput(sim){
@@ -32,7 +33,7 @@ function safeInput(sim){
   return {left:err<-.25,right:err>.25,brake:p.v>ref.v+2.5};
 }
 window.reset=(track,opts={})=>{
-  const mode=track==='gauntlet'?getGauntletMode('visual-audit'):getPracticeMode(track);
+  const mode=track==='gauntlet'?getGauntletMode('visual-audit'):track.startsWith('daily:')?getDailyMode(track.slice(6)):getPracticeMode(track);
   state=createSimulation(mode);state.status='running';quality=opts.quality||'high';reduced=!!opts.reduced;
   autopilot=opts.autopilot!==false;unlocked=opts.chalk?state.track.finishS:0;scars=[];best=[];ghosts=[];
   if(opts.chalk){
@@ -45,6 +46,7 @@ window.reset=(track,opts={})=>{
 function advanceOne(input){stepSimulation(state,input|| (autopilot?safeInput(state):{left:false,right:false,brake:false}));}
 window.advance=(n,input)=>{for(let i=0;i<n;i++)advanceOne(input);draw();return readState();};
 window.readState=()=>({status:state.status,tick:state.tick,time:state.time,s:state.player.s,d:state.player.d,speed:state.player.v,position:state.position,track:state.track.id,nearMiss:state.nearMissCount});
+window.challenge=()=>encodeGhostChallenge(state.mode,state.time,state.recordedInputs,state.launchQuality);
 window.draw=()=>{const dpr=Math.min(quality==='low'?1:quality==='balanced'?1.5:2,devicePixelRatio),w=innerWidth,h=innerHeight;if(canvas.width!==Math.floor(w*dpr)||canvas.height!==Math.floor(h*dpr)){canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);renderSimulation(ctx,w,h,state,unlocked,best,scars,ghosts,true,null,undefined,{quality,reducedMotion:reduced});};
 window.bench=async(n=240)=>{const durations=[],intervals=[];let prev=performance.now();for(let i=0;i<n;i++)await new Promise(resolve=>requestAnimationFrame(now=>{intervals.push(now-prev);prev=now;const t=performance.now();advanceOne();draw();durations.push(performance.now()-t);resolve()}));return {durations,intervals,state:readState()};};
 window.reset('monza-t1');window.ready=true;

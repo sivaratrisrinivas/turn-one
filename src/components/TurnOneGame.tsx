@@ -18,9 +18,11 @@ import {
 import {
   getDailyMode,
   getGauntletMode,
+  getFreePracticeMode,
+  getModeTrack,
+  getTurnIndex,
   getPracticeMode,
   getTodayDateStr,
-  getTrack,
 } from "@/game/tracks";
 import {
   countTotalMedals,
@@ -38,6 +40,7 @@ import {
 } from "@/game/share";
 import { hashString } from "@/game/prng";
 import { renderSimulation } from "@/game/renderer";
+import {createIncidentReview,incidentLesson,rememberReviewFrame,reviewDuration,reviewFrame,type IncidentReview} from "@/game/incidentReview";
 import { DEFAULT_RENDER_OPTIONS, QUALITY_DPR, type RenderOptions, type VisualQuality } from "@/game/circuitArt";
 import { TurnOneAudio } from "@/game/audio";
 import ChampionshipModal from "@/components/ChampionshipModal";
@@ -46,6 +49,7 @@ import type {
   AttemptRecord,
   ChampionshipProgress,
   CrashScar,
+  CrashInfo,
   GameMode,
   GauntletBest,
   GauntletState,
@@ -64,6 +68,7 @@ interface HudSnapshot {
   progress: number;
   crashMessage: string | null;
   crashTime: number | null;
+  crash: CrashInfo | null;
   hitStopActive: boolean;
   nearMissCount: number;
   boostActive: boolean;
@@ -132,6 +137,7 @@ export default function TurnOneGame() {
     progress: 0,
     crashMessage: null,
     crashTime: null,
+    crash: null,
     hitStopActive: false,
     nearMissCount: 0,
     boostActive: false,
@@ -139,7 +145,15 @@ export default function TurnOneGame() {
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const simRef = useRef<SimState>(createSimulation(mode));
+  const [initialSimulation] = useState(() => createSimulation(mode));
+  const simRef = useRef<SimState>(initialSimulation);
+  const reviewFramesRef = useRef<SimState[]>([]);
+  const incidentReviewRef = useRef<IncidentReview | null>(null);
+  const [reviewing,setReviewing] = useState(false);
+  const endReview = useCallback(() => {
+    incidentReviewRef.current=null;
+    setReviewing(false);
+  }, []);
   const sessionRef = useRef<SessionState>(session);
   const inputRef = useRef<InputState>({ left: false, right: false, brake: false });
   const audioRef = useRef<TurnOneAudio | null>(null);
@@ -154,9 +168,10 @@ export default function TurnOneGame() {
   const lightsOutTimestampRef = useRef<number>(0);
   const jumpedEarlyRef = useRef<boolean>(false);
 
-  const track = useMemo(() => getTrack(mode.trackId), [mode.trackId]);
+  const track = useMemo(() => getModeTrack(mode), [mode]);
   const totalMedals = useMemo(() => countTotalMedals(championship), [championship]);
   const isGauntlet = mode.kind === "gauntlet";
+  const isFreePractice = mode.kind === "free-practice";
 
   const clearGantryTimers = useCallback(() => {
     for (const id of gantryTimersRef.current) {
@@ -174,6 +189,7 @@ export default function TurnOneGame() {
       progress: Math.max(0, Math.min(1, sim.player.s / sim.track.finishS)),
       crashMessage: sim.crash?.message ?? null,
       crashTime: sim.crash?.time ?? null,
+      crash: sim.crash,
       hitStopActive: sim.hitStopTimer > 0,
       nearMissCount: sim.nearMissCount,
       boostActive: sim.player.boostTimer > 0,
@@ -260,6 +276,9 @@ export default function TurnOneGame() {
 
   useEffect(() => {
     clearGantryTimers();
+    endReview();
+    reviewFramesRef.current=[];
+    inputRef.current={left:false,right:false,brake:false};
     gantryPhaseRef.current = "idle";
     setGantryPhase("idle");
     setLightsLit(0);
@@ -277,7 +296,7 @@ export default function TurnOneGame() {
     setCopiedLink(false);
     setShowSwarmModal(false);
     syncHudFromSim(fresh);
-  }, [clearGantryTimers, mode, rebuildSessionVisuals, syncHudFromSim]);
+  }, [clearGantryTimers, endReview, mode, rebuildSessionVisuals, syncHudFromSim]);
 
   useEffect(() => {
     audioRef.current = new TurnOneAudio();
@@ -327,6 +346,16 @@ export default function TurnOneGame() {
 
       const sim = createSimulation(mode, quality);
       sim.status = "running";
+      if(mode.kind==="daily"||mode.kind==="practice"){
+        const current=sessionRef.current;
+        const pendingAttempt={attemptNumber:(current.attempts.at(-1)?.attemptNumber??0)+1,launchQuality:quality};
+        const reserved={...current,pendingAttempt};
+        sessionRef.current=reserved;
+        setSession(reserved);
+        saveSession(mode,reserved);
+      }
+      reviewFramesRef.current=[];
+      rememberReviewFrame(reviewFramesRef.current,sim);
       simRef.current = sim;
       recordedRunRef.current = false;
       setGauntletNewPb(false);
@@ -349,6 +378,8 @@ export default function TurnOneGame() {
     if (mode.kind !== "gauntlet" && sessionRef.current.completed) return;
     if (gantryPhaseRef.current !== "idle") return;
 
+    endReview();
+    reviewFramesRef.current=[];
     clearGantryTimers();
     jumpedEarlyRef.current = false;
     setLaunchCallout(null);
@@ -395,7 +426,7 @@ export default function TurnOneGame() {
       gantryTimersRef.current.push(autoTid);
     }, lightsOutMs);
     gantryTimersRef.current.push(goTid);
-  }, [clearGantryTimers, launchRunNow, mode, syncHudFromSim]);
+  }, [clearGantryTimers, endReview, launchRunNow, mode, syncHudFromSim]);
 
   const handleLaunchReaction = useCallback(() => {
     if (gantryPhaseRef.current === "counting") {
@@ -408,6 +439,8 @@ export default function TurnOneGame() {
   }, [launchRunNow]);
 
   const resetPracticeSession = useCallback(() => {
+    endReview();
+    reviewFramesRef.current=[];
     const empty = createEmptySession(mode);
     sessionRef.current = empty;
     setSession(empty);
@@ -420,7 +453,7 @@ export default function TurnOneGame() {
     setCopiedLink(false);
     setShowSwarmModal(false);
     syncHudFromSim(fresh);
-  }, [mode, rebuildSessionVisuals, syncHudFromSim]);
+  }, [endReview, mode, rebuildSessionVisuals, syncHudFromSim]);
 
   const finalizeRun = useCallback(
     (sim: SimState) => {
@@ -438,11 +471,11 @@ export default function TurnOneGame() {
       if (cur.completed) return;
 
       const won = sim.status === "finished" && sim.position === 1;
-      const attemptNum = cur.attempts.length + 1;
+      const attemptNum = (cur.attempts.at(-1)?.attemptNumber ?? 0) + 1;
       const maxS = won ? sim.track.finishS : sim.player.s;
 
       const crashScar: CrashScar | null =
-        !won && sim.crash
+        !won && sim.crash && sim.crash.culpritArchetype !== "pace"
           ? {
               attemptNumber: attemptNum,
               x: sim.crash.x,
@@ -475,12 +508,13 @@ export default function TurnOneGame() {
       const isNewBest = maxS >= cur.bestS;
       const nextSession: SessionState = {
         ...cur,
-        attempts: [...cur.attempts, record],
+        pendingAttempt: undefined,
+        attempts: mode.kind==="free-practice" ? [...cur.attempts,record].slice(-6) : [...cur.attempts, record],
         unlockedChalkS: nextUnlockedChalk,
         bestS: isNewBest ? maxS : cur.bestS,
         bestPath: isNewBest ? [...sim.pathHistory] : cur.bestPath,
         won: cur.won || won,
-        completed: cur.won || won || attemptNum >= MAX_ATTEMPTS,
+        completed: cur.won || won || (mode.kind!=="free-practice" && attemptNum >= MAX_ATTEMPTS),
       };
 
       sessionRef.current = nextSession;
@@ -488,7 +522,7 @@ export default function TurnOneGame() {
       saveSession(mode, nextSession);
       rebuildSessionVisuals(mode, nextSession);
 
-      if (won) {
+      if (won && (mode.kind==="practice" || (mode.kind==="daily" && mode.route==="classic"))) {
         const updatedChamp = recordChampionshipWin(
           mode.trackId,
           attemptNum,
@@ -522,6 +556,9 @@ export default function TurnOneGame() {
       }
 
       const sim = simRef.current;
+      if (incidentReviewRef.current && (k===" "||k==="enter"||k==="r") && !e.repeat) {
+        endReview();return;
+      }
       if (
         (k === " " || k === "enter" || k === "r") &&
         !e.repeat &&
@@ -544,7 +581,7 @@ export default function TurnOneGame() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [handleLaunchReaction, showSwarmModal, showTourModal, startGantrySequence]);
+  }, [endReview, handleLaunchReaction, showSwarmModal, showTourModal, startGantrySequence]);
 
   useEffect(() => {
     let rafId = 0;
@@ -564,6 +601,7 @@ export default function TurnOneGame() {
       const sim = simRef.current;
       while (accumulator >= DT) {
         const prevStatus = sim.status;
+        const prevTick = sim.tick;
         const prevOvertakes = sim.overtakeEvents.length;
         const prevNearMisses = sim.nearMissEvents.length;
         const prevDamages = sim.gauntlet?.damageEvents ?? 0;
@@ -571,6 +609,7 @@ export default function TurnOneGame() {
 
         if (sim.status === "running" || sim.hitStopTimer > 0) {
           stepSimulation(sim, inputRef.current);
+          if (sim.tick!==prevTick && !sim.gauntlet) rememberReviewFrame(reviewFramesRef.current,sim);
         }
 
         if (sim.overtakeEvents.length > prevOvertakes) {
@@ -594,7 +633,12 @@ export default function TurnOneGame() {
         }
 
         if (prevStatus === "running" && sim.status === "crashed") {
-          audioRef.current?.playCrash();
+          if(sim.crash?.culpritArchetype==="pace")audioRef.current?.playFinish();
+          else audioRef.current?.playCrash();
+          if(!sim.gauntlet && !renderOptionsRef.current.reducedMotion) {
+            const review=createIncidentReview(reviewFramesRef.current,sim);
+            if(review){incidentReviewRef.current=review;setReviewing(true);}
+          }
           finalizeRun(sim);
           syncHudFromSim(sim);
         } else if (prevStatus === "running" && sim.status === "finished") {
@@ -617,6 +661,12 @@ export default function TurnOneGame() {
         syncHudFromSim(sim);
       }
 
+      const review=incidentReviewRef.current;
+      if(review && (renderOptionsRef.current.reducedMotion || review.elapsed>=reviewDuration(review))) endReview();
+      else if(review && sim.hitStopTimer<=0) review.elapsed+=dt;
+      const activeReview=incidentReviewRef.current && sim.hitStopTimer<=0 ? incidentReviewRef.current : null;
+      const shownSim=activeReview ? reviewFrame(activeReview) : sim;
+
       const canvas = canvasRef.current;
       if (canvas) {
         const options = renderOptionsRef.current;
@@ -629,23 +679,24 @@ export default function TurnOneGame() {
           canvas.height = Math.floor(h * dpr);
         }
         const ctx = canvas.getContext("2d", { alpha: false });
-        const key = [w,h,dpr,sim.tick,sim.status,sim.hitStopTimer,options.quality,options.reducedMotion,showGhostsRef.current,challengerGhostRef.current?.label].join(":");
-        if (ctx && (sim.status==="running" || lastRenderState!==sim || lastRenderSession!==sessionRef.current || lastChallenger!==challengerGhostRef.current || lastRenderKey!==key)) {
-          lastRenderState=sim;lastRenderSession=sessionRef.current;lastChallenger=challengerGhostRef.current;lastRenderKey=key;
+        const key = [w,h,dpr,shownSim.tick,shownSim.status,shownSim.hitStopTimer,options.quality,options.reducedMotion,showGhostsRef.current,challengerGhostRef.current?.label].join(":");
+        if (ctx && (shownSim.status==="running" || lastRenderState!==shownSim || lastRenderSession!==sessionRef.current || lastChallenger!==challengerGhostRef.current || lastRenderKey!==key)) {
+          lastRenderState=shownSim;lastRenderSession=sessionRef.current;lastChallenger=challengerGhostRef.current;lastRenderKey=key;
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           renderSimulation(
             ctx,
             w,
             h,
-            sim,
-            sessionRef.current.unlockedChalkS,
-            sessionRef.current.bestPath,
+            shownSim,
+            activeReview ? 0 : sessionRef.current.unlockedChalkS,
+            activeReview ? [] : sessionRef.current.bestPath,
             crashScarsRef.current,
-            attemptGhostsRef.current,
-            showGhostsRef.current,
-            challengerGhostRef.current,
+            activeReview ? [] : attemptGhostsRef.current,
+            !activeReview && showGhostsRef.current,
+            activeReview ? null : challengerGhostRef.current,
             undefined,
-            options
+            options,
+            activeReview?.impact
           );
         }
       }
@@ -655,7 +706,7 @@ export default function TurnOneGame() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [finalizeRun, syncHudFromSim]);
+  }, [endReview, finalizeRun, syncHudFromSim]);
 
   const shareText = useMemo(() => formatShareCard(mode, session), [mode, session]);
 
@@ -715,7 +766,7 @@ export default function TurnOneGame() {
   );
 
   const earnedMedals = useMemo(() => {
-    if (!winningAttempt || mode.kind === "gauntlet") return null;
+    if (!winningAttempt || (mode.kind !== "practice" && !(mode.kind === "daily" && mode.route === "classic"))) return null;
     return evaluateMedals(
       mode.trackId,
       winningAttempt.attemptNumber,
@@ -723,13 +774,15 @@ export default function TurnOneGame() {
       winningAttempt.nearMissCount ?? 0,
       true
     );
-  }, [mode.kind, mode.trackId, winningAttempt]);
+  }, [mode, winningAttempt]);
 
-  const nextAttemptNumber = Math.min(MAX_ATTEMPTS, session.attempts.length + 1);
-  // Contextual Focus: strip ALL non-essential chrome while actively driving!
+  const attemptsUsed = session.attempts.at(-1)?.attemptNumber ?? 0;
+  const nextAttemptNumber = isFreePractice ? attemptsUsed + 1 : Math.min(MAX_ATTEMPTS, attemptsUsed + 1);
+  const attemptsLeft = Math.max(0,MAX_ATTEMPTS-attemptsUsed);
   const isDriving = hud.status === "running" && gantryPhase === "idle";
-  const speedBarsLit = Math.min(10, Math.max(1, Math.round(((hud.speedKmh - 80) / 210) * 10)));
-  const formattedPos = `P${String(hud.position).padStart(2, "0")}`;
+  const turnCount = track.sectors?.length ?? 1;
+  const turnIndex = getTurnIndex(track,hud.progress*track.finishS);
+  const attemptText = isFreePractice ? "UNLIMITED" : session.completed && !session.won ? "0 LEFT" : hud.status==="crashed" ? `${attemptsLeft} LEFT` : session.won ? `WON IN ${attemptsUsed}` : `TRY ${nextAttemptNumber}/${MAX_ATTEMPTS}`;
 
   return (
     <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
@@ -747,9 +800,7 @@ export default function TurnOneGame() {
           {/* Brand wordmark (fades out while driving) */}
           <div
             data-testid="hud-brand"
-            className={`flex items-center gap-2 transition-opacity duration-200 ${
-              isDriving ? "pointer-events-none hidden opacity-0 sm:flex sm:opacity-0" : "opacity-100"
-            }`}
+            className={`items-center gap-2 ${isDriving?"hidden":"hidden sm:flex"}`}
           >
             <span className="h-2 w-2 rounded-full bg-[#FF5500] shadow-[0_0_8px_rgba(255,85,0,0.85)]" />
             <h1 className="text-xs font-bold tracking-[0.2em] text-[#E8EBF0]">TURN ONE</h1>
@@ -806,67 +857,25 @@ export default function TurnOneGame() {
               )}
             </div>
           ) : (
-            /* Ultra-minimal Daily / Tour Driving HUD: POS + T+ timer */
-            <div className="flex items-center gap-3 sm:gap-4">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] tracking-widest text-slate-500">POS</span>
-                <span
-                  data-testid="hud-position"
-                  className={`text-sm font-bold tracking-wider ${
-                    hud.position === 1 ? "text-emerald-400" : "text-white"
-                  }`}
-                >
-                  {formattedPos}
-                </span>
+            /* The game goal and remaining attempts are essential, even in motion. */
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
+              <div className="flex flex-col">
+                <span className="text-[9px] font-bold tracking-widest text-slate-400">FINISH FIRST</span>
+                <span data-testid="hud-position" className={`text-sm font-bold ${hud.position===1?"text-emerald-400":"text-white"}`}>POSITION {hud.position}/16</span>
               </div>
-
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] tracking-widest text-slate-500">T+</span>
-                <span data-testid="hud-time" className="text-sm font-semibold text-slate-200">
-                  {hud.time.toFixed(2)}s
-                </span>
+              <div className="flex flex-col border-l border-white/15 pl-3">
+                <span className="text-[9px] font-bold tracking-widest text-slate-400">{isFreePractice?"PRACTICE":"ATTEMPTS"}</span>
+                <span data-testid="hud-attempts" className="font-bold text-sm text-[#FFB020]">{attemptText}</span>
               </div>
-
-              {/* Speed LED Bar (fades out while driving so 100% focus stays on headlights) */}
-              <div
-                className={`hidden items-center gap-2 transition-opacity duration-200 md:flex ${
-                  isDriving ? "pointer-events-none opacity-0" : "opacity-100"
-                }`}
-              >
-                <div className="flex items-center gap-[2px]" aria-label="Speed LED meter">
-                  {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
-                    const lit = idx < speedBarsLit;
-                    const ledCol = !lit
-                      ? "bg-white/[0.08]"
-                      : idx >= 8
-                      ? "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.7)]"
-                      : idx >= 5
-                      ? "bg-[#FFB020]"
-                      : "bg-[#E8EBF0]";
-                    return <span key={idx} className={`h-3 w-1 rounded-[1px] ${ledCol}`} />;
-                  })}
-                </div>
-                <span data-testid="hud-speed" className="w-14 text-right text-xs font-semibold text-slate-300">
-                  {hud.speedKmh} <span className="text-[10px] text-slate-500">KPH</span>
-                </span>
+              <div className="flex flex-col border-l border-white/15 pl-3">
+                <span className="text-[9px] font-bold tracking-widest text-slate-400">COURSE</span>
+                <span data-testid="hud-turn" className="font-bold text-sm text-slate-200">TURN {turnIndex}/{turnCount}</span>
               </div>
-
+              <span data-testid="hud-time" className="hidden text-xs font-semibold text-slate-400 sm:inline">{hud.time.toFixed(2)}s</span>
               {challengerGhost && (
-                <span
-                  data-testid="challenger-badge"
-                  className="inline-flex items-center gap-1.5 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-cyan-300"
-                >
+                <span data-testid="challenger-badge" className="inline-flex items-center gap-1 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
                   <span>vs. {(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost</span>
-                  {!isDriving && (
-                    <button
-                      type="button"
-                      aria-label="Clear challenger ghost"
-                      onClick={clearChallenger}
-                      className="text-cyan-200 hover:text-white"
-                    >
-                      ×
-                    </button>
-                  )}
+                  {!isDriving && <button type="button" aria-label="Clear challenger ghost" onClick={clearChallenger}>×</button>}
                 </span>
               )}
             </div>
@@ -877,29 +886,9 @@ export default function TurnOneGame() {
         <div
           data-testid="hud-controls"
           className={`flex max-w-full flex-wrap items-center gap-2 sm:gap-3 transition-opacity duration-200 ${
-            isDriving ? "pointer-events-none opacity-0" : "opacity-100"
+            isDriving ? "hidden" : "opacity-100"
           }`}
         >
-          {!isGauntlet && (
-            <>
-              <div className="flex items-center gap-1.5" aria-label="Attempts">
-                {[1, 2, 3, 4, 5, 6].map((n) => {
-                  const rec = session.attempts[n - 1];
-                  const isCurrent = n === nextAttemptNumber && !session.completed;
-                  const style = rec
-                    ? rec.won
-                      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-                      : "bg-[#FF3B30] shadow-[0_0_6px_rgba(255,59,48,0.6)]"
-                    : isCurrent
-                    ? "led-active bg-[#FFB020]"
-                    : "bg-white/[0.12]";
-                  return <span key={n} className={`h-2 w-2 rounded-full ${style}`} />;
-                })}
-              </div>
-              <div className="hidden h-4 w-px bg-white/10 sm:block" />
-            </>
-          )}
-
           <nav aria-label="Track modes" className="flex max-w-full flex-wrap items-center gap-1 font-mono">
             <button
               type="button"
@@ -912,6 +901,13 @@ export default function TurnOneGame() {
             >
               DAILY
             </button>
+
+            <button
+              type="button"
+              data-testid="practice-btn"
+              onClick={()=>switchMode(getFreePracticeMode(track.id))}
+              className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest ${isFreePractice?"border-cyan-400/60 bg-cyan-500/20 text-cyan-200":"border-white/10 bg-[#141820] text-slate-300"}`}
+            >PRACTICE</button>
 
             <button
               type="button"
@@ -973,6 +969,15 @@ export default function TurnOneGame() {
             </button>
           </nav>
         </div>
+        {!isGauntlet && (
+          <div data-testid="race-progress" aria-label={`Race progress ${Math.round(hud.progress*100)} percent`} className="flex h-1 w-full overflow-hidden rounded bg-white/10" role="progressbar" aria-valuenow={Math.round(hud.progress*100)} aria-valuemin={0} aria-valuemax={100}>
+            {(track.sectors??[{startS:0,endS:track.finishS}]).map((sector,i)=>{
+              const length=sector.endS-sector.startS;
+              const percent=Math.max(0,Math.min(1,(hud.progress*track.finishS-sector.startS)/length))*100;
+              return <div key={i} className="relative mr-px h-full bg-white/10" style={{width:`${length/track.finishS*100}%`}}><div className="h-full bg-[#FFB020]" style={{width:`${percent}%`}} /></div>
+            })}
+          </div>
+        )}
       </header>
 
       {/* Main Full-Bleed Night Circuit Canvas Viewport */}
@@ -1004,7 +1009,7 @@ export default function TurnOneGame() {
           <div
             data-testid="f1-gantry"
             onPointerDown={handleLaunchReaction}
-            className="absolute inset-x-0 top-16 z-30 flex flex-col items-center px-4"
+            className="absolute inset-x-0 top-24 z-30 sm:top-16 flex flex-col items-center px-4"
           >
             <div className="rounded-lg border border-white/15 bg-[#0E1116]/95 px-6 py-4 shadow-[0_24px_80px_rgba(0,0,0,0.9)] backdrop-blur-md">
               <div className="flex items-center gap-3">
@@ -1039,13 +1044,13 @@ export default function TurnOneGame() {
 
         {/* Launch Card (Daily / Tour / Gauntlet) */}
         {hud.status === "ready" && gantryPhase === "idle" && (isGauntlet || !session.completed) && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0D10]/50 p-4 backdrop-blur-[1.5px]">
-            <div className="w-full max-w-md rounded-lg border border-white/[0.12] bg-[#0E1116]/95 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0D10]/50 px-4 pb-4 pt-24 backdrop-blur-[1.5px] sm:py-4">
+            <div className="w-full max-w-md max-h-full overflow-y-auto rounded-lg border border-white/[0.12] bg-[#0E1116]/95 p-4 sm:max-h-none sm:p-6 shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
                 <span className={isGauntlet ? "text-emerald-400" : "text-[#FFB020]"}>
                   {isGauntlet
                     ? "ENDLESS SURVIVAL · 3 CHASSIS LIVES"
-                    : `RUN 0${nextAttemptNumber} / 0${MAX_ATTEMPTS} · ${track.countryCode}`}
+                    : isFreePractice ? "FREE PRACTICE · UNLIMITED RETRIES" : `${attemptsLeft} TRIES LEFT · ${track.countryCode}`}
                 </span>
                 <span className="text-slate-400">
                   {isGauntlet
@@ -1055,12 +1060,12 @@ export default function TurnOneGame() {
                     : challengerGhost
                     ? `VS ${(challengerGhost.finishTime ?? 0).toFixed(2)}S GHOST`
                     : session.unlockedChalkS > 0
-                    ? "TELEMETRY ACTIVE"
-                    : "BLIND TURN 1"}
+                    ? "ROAD CLUES ACTIVE"
+                    : `${turnCount} TURN${turnCount===1?"":"S"}`}
                 </span>
               </div>
 
-              <h2 className="mt-4 text-2xl font-bold tracking-tight text-white">
+              <h2 className="mt-3 text-2xl font-bold tracking-tight text-white">
                 {isGauntlet ? "Endless Night Gauntlet" : track.name}
               </h2>
               <p className="mt-1 text-sm text-slate-400">
@@ -1068,6 +1073,13 @@ export default function TurnOneGame() {
                   ? "Chain all 12 night circuits non-stop at escalating pace. Clear 3 clean sectors to repair +1 chassis life."
                   : track.subtitle}
               </p>
+              {!isGauntlet && (
+                <div data-testid="race-objective" className="mt-3 rounded border border-[#FFB020]/25 bg-[#FFB020]/8 p-3">
+                  <p className="text-lg font-extrabold leading-tight text-white">Start last. Finish first.</p>
+                  <p className="mt-1 text-sm text-amber-100">{isFreePractice?"Unlimited tries.":`${attemptsLeft} of 6 tries left for the whole race.`} {turnCount===3?"Three linked turns.": "One short corner."}</p>
+                  <p className="mt-1 text-xs text-slate-300">{isFreePractice?"Every crash leaves a clue. Practice never spends daily tries.":"A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
+                </div>
+              )}
 
               {!isGauntlet && (
                 <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] tracking-wider">
@@ -1109,13 +1121,14 @@ export default function TurnOneGame() {
               >
                 {isGauntlet
                   ? "START GAUNTLET · SPACE"
-                  : `LIGHTS OUT · RUN 0${nextAttemptNumber} (SPACE)`}
+                  : isFreePractice ? "PRACTICE NOW · SPACE" : `RACE · TRY ${nextAttemptNumber} OF 6 (SPACE)`}
               </button>
 
               <div className="mt-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-slate-500">
                 <span>STEER: ← → / A D</span>
                 <span>BRAKE: ↓ / S</span>
               </div>
+              {!isGauntlet&&!isFreePractice&&<button type="button" data-testid="practice-from-launch" onClick={()=>switchMode(getFreePracticeMode(track.id))} className="mt-2 w-full py-1.5 text-xs text-cyan-200 hover:text-white">Not ready? Practice one corner without limits</button>}
               <label className="mt-3 flex items-center justify-between border-t border-white/10 pt-3 font-mono text-[10px] tracking-widest text-slate-400">
                 VISUAL QUALITY
                 <select aria-label="Visual quality" data-testid="visual-quality" value={visualQuality}
@@ -1130,33 +1143,42 @@ export default function TurnOneGame() {
           </div>
         )}
 
+        {!isGauntlet && reviewing && (
+          <div data-testid="incident-review" className="pointer-events-none absolute inset-x-0 top-24 z-30 flex justify-center px-3 sm:top-20">
+            <div className="pointer-events-auto flex max-w-lg items-center gap-3 rounded border border-[#FFB020]/60 bg-[#111722]/95 px-3 py-2 shadow-xl">
+              <div><p className="font-mono text-[10px] font-bold tracking-wider text-[#FFB020]">LAST MOMENT · ½ SPEED</p><p className="text-xs text-slate-200">{hud.crashMessage}</p></div>
+              <button data-testid="skip-review" type="button" onClick={endReview} className="shrink-0 rounded border border-white/20 px-3 py-2 text-xs font-bold text-white">SKIP</button>
+            </div>
+          </div>
+        )}
+
         {/* Forensic Incident Alert Strip (Daily / Tour) */}
-        {!isGauntlet && hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
-          <div className="absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 sm:bottom-8">
+        {!isGauntlet && !reviewing && hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
+          <div className="absolute inset-x-0 top-32 z-20 flex justify-center px-3 sm:top-20">
             <div
               data-testid="forensic-banner"
               className="w-full max-w-xl rounded-lg border border-[#FF3B30]/50 bg-[#0E1116]/95 p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)] backdrop-blur-md"
             >
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-mono text-[10px] font-bold tracking-[0.18em] text-[#FF3B30]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B30]" />
                     <span>
-                      INCIDENT · {(hud.crashTime ?? hud.time).toFixed(2)}S · SCAR X
-                      {session.attempts.length} LOGGED
+                      {hud.crash?.culpritArchetype==="pace"?"FINISHED, NOT FIRST":"CRASH RECORDED"} · {isFreePractice?"UNLIMITED PRACTICE":`${attemptsLeft} TRIES LEFT`}
                     </span>
                   </div>
                   <p className="mt-1.5 font-mono text-sm font-semibold uppercase tracking-wide text-white">
                     {hud.crashMessage}
                   </p>
+                  <p data-testid="incident-lesson" className="mt-1 text-xs leading-relaxed text-slate-300">{incidentLesson(hud.crash)}</p>
                 </div>
                 <button
                   type="button"
                   data-testid="next-attempt-btn"
                   onClick={startGantrySequence}
-                  className="shrink-0 rounded bg-[#FF5500] px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.15em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
+                  className="w-full shrink-0 rounded bg-[#FF5500] sm:w-auto px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.15em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
                 >
-                  RUN #{nextAttemptNumber} · SPACE
+                  {isFreePractice?"TRY AGAIN":`TRY ${nextAttemptNumber}/6`} · SPACE
                 </button>
               </div>
             </div>
@@ -1247,11 +1269,11 @@ export default function TurnOneGame() {
         )}
 
         {/* Daily / Tour Timing Sheet Modal */}
-        {!isGauntlet && session.completed && (
+        {!isGauntlet && !reviewing && session.completed && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/75 p-4 backdrop-blur-sm">
             <div
               data-testid="summary-modal"
-              className="w-full max-w-md rounded-lg border border-white/[0.14] bg-[#0E1116] p-6 shadow-[0_28px_90px_rgba(0,0,0,0.9)]"
+              className="w-full max-w-md max-h-full overflow-y-auto rounded-lg border border-white/[0.14] bg-[#0E1116] p-6 shadow-[0_28px_90px_rgba(0,0,0,0.9)]"
             >
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
                 <span className={session.won ? "text-emerald-400" : "text-[#FF3B30]"}>
@@ -1263,8 +1285,8 @@ export default function TurnOneGame() {
               <div className="mt-3 flex items-baseline justify-between gap-2">
                 <h2 className="text-2xl font-bold tracking-tight text-white">
                   {session.won
-                    ? `Cleared in ${session.attempts.length}/6`
-                    : `Best: P${String(Math.min(...session.attempts.map((a) => a.position))).padStart(2, "0")}`}
+                    ? isFreePractice ? "Finished first!" : `Finished first in ${attemptsUsed}/6 tries`
+                    : "No tries left"}
                 </h2>
                 {earnedMedals && (
                   <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold">
@@ -1285,6 +1307,7 @@ export default function TurnOneGame() {
                 )}
               </div>
 
+              {!session.won && <p className="mt-2 text-sm text-slate-300">Best position: {Math.min(16,...session.attempts.map(a=>a.position))}/16. You can still practice without using daily tries.</p>}
               {winningAttempt && (
                 <div
                   data-testid="nearmiss-summary"
@@ -1320,7 +1343,7 @@ export default function TurnOneGame() {
                   onClick={() => setShowSwarmModal(true)}
                   className="mt-3 w-full rounded border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 font-mono text-[11px] font-bold tracking-[0.14em] text-emerald-300 transition hover:bg-emerald-500/25"
                 >
-                  ▶ WATCH SWARM REPLAY &amp; SAVE 8S CLIP
+                  ▶ WATCH SWARM REPLAY &amp; SAVE CLIP
                 </button>
               )}
 
@@ -1329,7 +1352,7 @@ export default function TurnOneGame() {
                   type="button"
                   data-testid="copy-share-btn"
                   onClick={copyShareCard}
-                  className="flex-1 rounded bg-[#FF5500] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
+                  className={`flex-1 rounded px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] transition ${session.won?"bg-[#FF5500] text-[#0B0D10] hover:bg-[#ff6a1f]":"border border-white/15 bg-[#161a22] text-slate-200 hover:bg-white/10"}`}
                 >
                   {copiedCard ? "COPIED CARD" : "COPY SHARE CARD"}
                 </button>
@@ -1343,7 +1366,7 @@ export default function TurnOneGame() {
                     {copiedLink ? "LINK COPIED" : "COPY CHALLENGE LINK"}
                   </button>
                 )}
-                {mode.kind === "practice" ? (
+                {mode.kind === "practice" || isFreePractice ? (
                   <button
                     type="button"
                     onClick={resetPracticeSession}
@@ -1354,10 +1377,10 @@ export default function TurnOneGame() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setShowTourModal(true)}
-                    className="rounded border border-white/15 bg-[#161a22] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-slate-200 hover:bg-white/10"
+                    onClick={() => switchMode(getFreePracticeMode(track.id))}
+                    className={`rounded px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] ${!session.won?"bg-[#FF5500] text-[#0B0D10] hover:bg-[#ff6a1f]":"border border-white/15 bg-[#161a22] text-slate-200 hover:bg-white/10"}`}
                   >
-                    TOUR
+                    FREE PRACTICE
                   </button>
                 )}
               </div>
