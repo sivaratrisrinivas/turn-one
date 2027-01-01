@@ -1,4 +1,4 @@
-import { decodeGhostChallenge, decodeInputStream, encodeGhostChallenge, type DecodedGhostChallenge } from "./ghostCodec.ts";
+import { compactRunUrl, decodeGhostChallenge, decodeInputStream, encodeGhostChallenge, type DecodedGhostChallenge } from "./ghostCodec.ts";
 import { reconstructRun } from "./practiceLab.ts";
 import type { AttemptRecord, GameMode, SimState } from "./types.ts";
 
@@ -60,7 +60,7 @@ export function pitUrl(base:string, originalCode:string,mark?:PitMark,resultCode
   url.searchParams.set("pit",originalCode);
   if(mark)url.searchParams.set("mark",`${mark.tick.toString(36)}.${mark.action}`);
   if(resultCode)url.searchParams.set("result",resultCode);
-  return url.toString();
+  return compactRunUrl(url);
 }
 
 export interface PitWorldMark extends PitMark {x:number;y:number;s:number}

@@ -16,6 +16,7 @@ import {
   decodeGhostChallenge,
   encodeInputStream,
   decodeInputStream,
+  compactRunUrl, readRunParams, clearRunParams,
 } from "../src/game/ghostCodec.ts";
 import {
   CHAMPIONSHIP_TRACK_IDS,
@@ -413,7 +414,7 @@ test("three-turn daily: 120 consecutive seeds have a deterministic collision-fre
   const seen = new Set<string>();
   for(let offset=0; offset<120; offset++){
     const date=new Date(Date.UTC(2027,0,2+offset)).toISOString().slice(0,10);
-    const mode=getDailyMode(date);
+    const mode=getDailyMode(date,"three-turn");
     const track=getModeTrack(mode);
     seen.add(track.id);
     assert.equal(track.sectors?.length,3);
@@ -434,7 +435,7 @@ test("three-turn daily: 120 consecutive seeds have a deterministic collision-fre
 
 test("new daily and unlimited practice share full runs; classic daily links and storage stay separate", () => {
   const date="2027-01-02";
-  const mode=getDailyMode(date);
+  const mode=getDailyMode(date,"reactive");
   const result=driveToWin(mode);
   assert.ok(result.recordedInputs.length>1200);
   const decoded=decodeGhostChallenge(encodeGhostChallenge(mode,result.time,result.recordedInputs,result.launchQuality));
@@ -583,4 +584,137 @@ test("Pit Wall: deterministic real failure to coaching link to improved result, 
   }
   const other=driveToWin(getLeagueMode(1)!);
   assert.equal(parsePitLink(new URL(pitUrl("https://example.test/",request.originalCode,selected,encodeGhostChallenge(other.mode,other.time,other.recordedInputs))).searchParams),null);
+});
+
+test("reactive daily: 120 seeds retain P1 paths, actual defenses, and sometimes brake chains", () => {
+  let chains=0;
+  for (let i=0;i<120;i++) {
+    const date=new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10);
+    const mode=getDailyMode(date,"reactive");
+    const win=driveToWin(mode);
+    assert.equal(win.status,"finished",date); assert.equal(win.position,1,date);
+    assert.ok(win.time>=20 && win.time<=25,date);
+    assert.ok(win.packMoves.length>0,date);
+    assert.equal(new Set(win.packMoves.map(m=>m.defenderId)).size,win.packMoves.length);
+    for(let j=1;j<win.packMoves.length;j++)assert.ok(win.packMoves[j].startTick-win.packMoves[j-1].startTick>=156);
+    if(win.packMoves.some(m=>m.followerId!==undefined))chains++;
+  }
+  assert.ok(chains>0,"at least one real follower reacts across the seed sweep");
+});
+
+test("a feint opens a real passing line: identical input crashes with old scripted rivals", () => {
+  const mode=getDailyMode("2027-01-02","reactive");
+  const normal=driveToWin(mode);
+  const move=normal.packMoves[0];
+  assert.ok(move);
+  const s=reconstructRun(mode,normal.recordedInputs.slice(0,move.startTick),"normal");
+  assert.equal(s.aiCars.find(c=>c.id===move.defenderId)?.defending,Math.sign(move.shift));
+  for(let j=0;j<114&&s.status==="running";j++){
+    const car=s.aiCars.find(c=>c.id===move.defenderId)!;
+    if(s.player.s>car.s+4)break;
+    const hw=sampleTrack(s.track,s.player.s).halfWidth-1.5;
+    const target=Math.max(-hw,Math.min(hw,car.d-Math.sign(move.shift)*2.6));
+    const e=target-s.player.d-s.player.vd*.14;
+    stepSimulation(s,{left:e<-.25,right:e>.25,brake:false});
+  }
+  const defender=s.aiCars.find(c=>c.id===move.defenderId)!;
+  assert.equal(s.status,"running");
+  assert.ok(s.player.s>defender.s+4);
+  assert.equal(Math.sign(s.player.d-defender.d),-Math.sign(move.shift));
+  const oldMode=getDailyMode("2027-01-02","three-turn");
+  const counterfactual=reconstructRun(oldMode,s.recordedInputs,"normal");
+  assert.equal(counterfactual.status,"crashed");
+  assert.equal(counterfactual.crash?.culpritCarId,move.defenderId);
+  assert.equal(counterfactual.packMoves.length,0);
+  assert.notEqual(getModeKey(mode),getModeKey(oldMode));
+  for(const m of [mode,oldMode]){
+    const win=driveToWin(m),code=encodeGhostChallenge(m,win.time,win.recordedInputs);
+    const decoded=decodeGhostChallenge(code)!;
+    assert.deepEqual(decoded.mode,m);
+    assert.equal(reconstructRun(decoded.mode,decoded.inputs,decoded.launchQuality).time,win.time);
+  }
+});
+
+test("brake wave is caused by a real lane intrusion and replays exactly", () => {
+  const mode=getDailyMode("2027-01-08","reactive"),win=driveToWin(mode);
+  const move=win.packMoves.find(m=>m.followerId!==undefined)!;
+  assert.ok(move);
+  const before=reconstructRun(mode,win.recordedInputs,"normal",move.brakeTick!-1);
+  const at=reconstructRun(mode,win.recordedInputs,"normal",move.brakeTick!);
+  const follow=at.aiCars.find(c=>c.id===move.followerId)!;
+  const defend=at.aiCars.find(c=>c.id===move.defenderId)!;
+  assert.equal(before.aiCars.find(c=>c.id===move.followerId)?.reactionBrake,undefined);
+  assert.equal(follow.reactionBrake,true);
+  assert.equal(follow.isBraking,true);
+  assert.ok(defend.s>follow.s && Math.abs(defend.d-follow.d)<2.6);
+  const replay=reconstructRun(mode,win.recordedInputs,"normal");
+  assert.deepEqual(replay.packMoves,win.packMoves);
+  assert.deepEqual(replay.aiCars,win.aiCars);
+  assert.equal(replay.position,1);
+});
+
+test("grand race: 120 full ten-turn dates pass all 15 rivals, with the lead contested late", () => {
+  const seen=new Set<string>();
+  let longest=0;
+  for(let i=0;i<120;i++){
+    const date=new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10);
+    const mode=getDailyMode(date),track=getModeTrack(mode),win=driveToWin(mode);
+    seen.add(track.id);
+    assert.equal(track.sectors?.length,10);
+    assert.ok(track.finishS>=4400);
+    assert.equal(win.status,"finished",`${date}: ${win.crash?.message}`);
+    assert.equal(win.position,1,date);
+    assert.ok(win.time>=60&&win.time<=80);
+    const firstLead=win.overtakeEvents.find(e=>e.newPosition===1);
+    assert.ok(firstLead && firstLead.tick/60>=win.time*.75,date);
+    assert.ok(win.packMoves.length>0,date);
+    assert.equal(getTurnIndex(track,track.finishS),10);
+    const decoded=decodeGhostChallenge(encodeGhostChallenge(mode,win.time,win.recordedInputs))!;
+    assert.deepEqual(decoded.mode,mode);assert.deepEqual(decoded.inputs,win.recordedInputs);
+    assert.equal(decoded.finishTimeMs,Math.round(win.time*1000));
+    longest=Math.max(longest,win.time);
+  }
+  assert.equal(seen.size,12);assert.ok(longest>65.535);
+});
+
+test("grand race: no nonlocal road overlap on all 12 tracks", () => {
+  for(const id of CHAMPIONSHIP_TRACK_IDS){
+    const mode:GameMode={kind:"daily",dateStr:"2027-01-02",dayNumber:8,trackId:id,seed:"geometry",route:"endurance"};
+    const samples=getModeTrack(mode).samples.filter((_,i)=>i%20===0);
+    for(let i=0;i<samples.length;i++)for(let j=i+9;j<samples.length;j++){
+      const a=samples[i],b=samples[j];
+      assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>a.halfWidth+b.halfWidth,`${id}: overlap ${a.s}/${b.s}`);
+    }
+  }
+});
+
+test("v6 preserves full long input streams, large client-only URLs, late drills and coaching", ()=>{
+  const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+  assert.ok(win.time>65.535 && win.recordedInputs.length>3600);
+  const code=encodeGhostChallenge(mode,win.time,win.recordedInputs);
+  const back=decodeGhostChallenge(code)!;
+  assert.equal(back.finishTimeMs,Math.round(win.time*1000));
+  assert.equal(reconstructRun(back.mode,back.inputs,back.launchQuality).time,win.time);
+  const dense=Array.from({length:10001},(_,i)=>i%16);
+  const denseCode=encodeGhostChallenge(mode,dense.length/60,dense);
+  assert.deepEqual(decodeGhostChallenge(denseCode)?.inputs,dense);
+  assert.deepEqual(decodeInputStream(encodeInputStream(dense)),dense);
+  const big=new URL("https://example.test/");big.searchParams.set("ghost",denseCode);
+  const fragment=new URL(compactRunUrl(big));
+  assert.equal(fragment.search,"");assert.equal(readRunParams(fragment).get("ghost"),denseCode);
+  clearRunParams(fragment,["ghost"]);assert.equal(fragment.hash,"");
+  const prefix=win.recordedInputs.slice(0,Math.floor(65.2*60));
+  const fail=reconstructRun(mode,prefix,"normal");
+  while(fail.status==="running"&&fail.tick<win.tick+180)stepSimulation(fail,{left:true,right:false,brake:true});
+  assert.equal(fail.status,"crashed");
+  assert.ok(fail.time>65.535);
+  const failCode=encodeGhostChallenge(mode,fail.time,fail.recordedInputs);
+  const parsed=parsePitLink(new URLSearchParams({pit:failCode}));
+  assert.equal(parsed?.kind,"coach");
+  const resultCode=encodeGhostChallenge(mode,win.time,win.recordedInputs);
+  const result=parsePitLink(new URLSearchParams({pit:failCode,mark:"1.brake",result:resultCode}));
+  assert.equal(result?.kind,"result");
+  const attempt:AttemptRecord={attemptNumber:1,won:false,position:fail.position,time:fail.time,maxS:fail.player.s,segmentsReached:5,crashMessage:fail.crash?.message??null,rleInputs:encodeInputStream(fail.recordedInputs),launchQuality:"normal"};
+  const drill=makeDrill(mode,attempt);
+  assert.ok(drill);
 });

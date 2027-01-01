@@ -11,6 +11,7 @@ import {
 } from "@/game/engine";
 import {
   decodeGhostChallenge,
+  compactRunUrl, readRunParams, clearRunParams,
   decodeInputStream,
   encodeGhostChallenge,
   encodeInputStream,
@@ -26,6 +27,7 @@ import {
 } from "@/game/tracks";
 import {
   countTotalMedals,
+  currentDailyMode,
   createEmptyChampionship,
   createEmptySession,
   evaluateMedals,
@@ -253,7 +255,7 @@ export default function TurnOneGame() {
     setLeagueProgress(loadLeagueProgress());
 
     try {
-      const params = new URLSearchParams(window.location.search);
+      const params = readRunParams(new URL(window.location.href));
       if(params.has("pit")){
         const link=parsePitLink(params);
         if(link)setPitPanel({link,invite:false});
@@ -261,7 +263,10 @@ export default function TurnOneGame() {
         return;
       }
       const rawGhost = params.get("ghost");
-      if (!rawGhost) return;
+      if (!rawGhost) {
+        setMode(currentDailyMode(getTodayDateStr()));
+        return;
+      }
       const decoded = decodeGhostChallenge(rawGhost);
       if (!decoded) return;
 
@@ -352,7 +357,7 @@ export default function TurnOneGame() {
     setChallengerGhost(null);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
-      url.searchParams.delete("ghost");
+      clearRunParams(url,["ghost"]);
       window.history.replaceState({}, "", url.toString());
     }
   }, []);
@@ -773,7 +778,7 @@ export default function TurnOneGame() {
     );
     const origin =
       typeof window !== "undefined" ? window.location.origin : "https://turn-one-zeta.vercel.app";
-    return `${origin}/?ghost=${encoded}`;
+    const url=new URL(origin);url.searchParams.set("ghost",encoded);return compactRunUrl(url);
   }, [bestShareableAttempt, mode]);
 
   const copyShareCard = useCallback(async () => {
@@ -833,7 +838,7 @@ export default function TurnOneGame() {
   const closePit=()=>{
     if(pitPanel&&!pitPanel.invite){
       const url=new URL(window.location.href);
-      for(const key of ["pit","mark","result"])url.searchParams.delete(key);
+      clearRunParams(url,["pit","mark","result"]);
       window.history.replaceState({}, "", url);
     }
     setPitPanel(null);
@@ -860,7 +865,7 @@ export default function TurnOneGame() {
         data-testid="top-hud"
         className={`absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-all duration-200 sm:px-5 ${
           isDriving
-            ? "border-b border-transparent bg-transparent backdrop-blur-none"
+            ? "border-b border-white/10 bg-[#101923]/95 backdrop-blur-none"
             : "border-b border-white/[0.08] bg-[#0E1116]/95 backdrop-blur-md"
         }`}
       >
@@ -961,7 +966,7 @@ export default function TurnOneGame() {
           <nav aria-label="Track modes" className="flex max-w-full flex-wrap items-center gap-1 font-mono">
             <button
               type="button"
-              onClick={() => switchMode(getDailyMode(dateStr))}
+              onClick={() => switchMode(currentDailyMode(dateStr))}
               className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
                 mode.kind === "daily"
                   ? "border-[#FF5500] bg-[#FF5500] text-[#0B0D10]"
@@ -1052,12 +1057,12 @@ export default function TurnOneGame() {
         )}
       </header>
 
-      {/* Main Full-Bleed Night Circuit Canvas Viewport */}
-      <div className="relative flex-1 overflow-hidden">
+      {/* Centered arcade racing viewport */}
+      <div className="relative flex-1 overflow-hidden bg-[#14202a]">
         <canvas
           ref={canvasRef}
           data-testid="game-canvas"
-          className="block h-full w-full touch-none"
+          className="mx-auto block h-full w-full max-w-[960px] touch-none"
         />
 
         {/* Launch Quality Micro-Callout */}
@@ -1149,8 +1154,9 @@ export default function TurnOneGame() {
               {!isGauntlet && (
                 <div data-testid="race-objective" className="mt-3 rounded border border-[#FFB020]/25 bg-[#FFB020]/8 p-3">
                   <p className="text-lg font-extrabold leading-tight text-white">Start last. Finish first.</p>
-                  <p className="mt-1 text-sm text-amber-100">{isFreePractice?"Unlimited tries.":`${attemptsLeft} of 6 tries left for the whole race.`} {turnCount===3?"Three linked turns.": "One short corner."}</p>
+                  <p className="mt-1 text-sm text-amber-100">{isFreePractice?"Unlimited tries.":`${attemptsLeft} of 6 tries left for the whole race.`} {turnCount>1?`${turnCount} linked turns.`:"One short corner."}</p>
                   <p className="mt-1 text-xs text-slate-300">{isFreePractice?"Every crash leaves a clue. Practice never spends daily tries.":"A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
+                  {mode.kind==="daily"&&(mode.route==="reactive"||mode.route==="endurance")&&<p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">Rivals defend the side you approach. Watch their arrows, then take the open line.</p>}
                 </div>
               )}
 

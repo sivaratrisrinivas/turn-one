@@ -1,0 +1,13 @@
+import { getDailyMode } from "../src/game/tracks.ts";
+import { reconstructRun } from "../src/game/practiceLab.ts";
+import { stepSimulation } from "../src/game/engine.ts";
+import { encodeGhostChallenge } from "../src/game/ghostCodec.ts";
+import { pitUrl } from "../src/game/pitWall.ts";
+import { driveToWin } from "../tests/referenceDriver.ts";
+const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+const fail=reconstructRun(mode,win.recordedInputs.slice(0,Math.floor(65.2*60)),"normal");
+while(fail.status==="running"&&fail.tick<win.tick+180)stepSimulation(fail,{left:true,right:false,brake:true});
+if(fail.status!=="crashed"||fail.time<65.535)throw Error("Late crash fixture invalid");
+const ghost=encodeGhostChallenge(mode,win.time,win.recordedInputs);
+const pit=encodeGhostChallenge(mode,fail.time,fail.recordedInputs);
+console.log(JSON.stringify({ghost,pit,winSeconds:win.time,failSeconds:fail.time,lateTick:Math.floor(59*60),result:pitUrl("http://127.0.0.1:3097/",pit,{tick:Math.floor(64*60),action:"brake"},ghost)}));

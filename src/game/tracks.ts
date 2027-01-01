@@ -403,8 +403,46 @@ function buildExtendedTrack(trackId: TrackId): TrackDef {
   return t;
 }
 
+// The full-length daily retains the opening corner and adds nine connected
+// sections. Alternating S bends continue along the post-opening heading.
+const enduranceCache=new Map<TrackId,TrackDef>();
+function buildEnduranceTrack(trackId:TrackId):TrackDef {
+  const cached=enduranceCache.get(trackId);if(cached)return cached;
+  const bp=BLUEPRINTS.find(b=>b.id===trackId)!;
+  const first=bp.finishS;
+  const sections=Array.from({length:9},(_,i)=>{
+    const startS=first+i*440,apexS=startS+145+(i%3)*15;
+    return {name:i===8?"Finish sprint":i%3===0?"Sweeping bend":i%3===1?"Fast chicane":"Overtaking bend",
+      startS,endS:startS+440,apexS,targetV:bp.isWet?49+(i%3)*2:53+(i%3)*2};
+  });
+  const sectors:RaceSector[]=[{name:"Opening corner",startS:0,endS:first,apexS:bp.apexS,targetV:bp.isWet?49:53},...sections];
+  const finish=sections.at(-1)!.endS;
+  const initial=Math.sign(bp.curvatureFn(bp.apexS))||1;
+  const t=buildTrack({...bp,
+    name:bp.name+" · Grand Race",subtitle:"Ten linked turns · fight through the pack to the finish",
+    finishS:finish,parTimeMs:Math.round(finish/62*1000),sectors,
+    curvatureFn:s=>{
+      if(s<=first)return bp.curvatureFn(s);
+      const i=Math.floor((s-first)/440),sector=sections[i];
+      if(!sector)return 0;
+      const dir=initial*(i%2===0?-1:1);
+      const span=[78,48,65][i%3],amp=[.0088,.014,.011][i%3];
+      return dir*amp*(smoothBump(s,sector.apexS,span)-smoothBump(s,sector.apexS+2*span+6,span));
+    },
+    halfWidthFn:s=>{
+      if(s<=first)return bp.halfWidthFn(s);
+      const i=Math.floor((s-first)/440),sector=sections[i];
+      const transition=Math.min(1,(s-first)/42);
+      const width=sector?11.4-1.1*smoothBump(s,sector.apexS+50,115):11.4;
+      return bp.halfWidthFn(first)*(1-transition)+width*transition;
+    }
+  });
+  enduranceCache.set(trackId,t);return t;
+}
+
 export function getModeTrack(mode: GameMode): TrackDef {
-  return (mode.kind === "daily" && mode.route === "three-turn") || (mode.kind === "league" && mode.chapter===4)
+  if(mode.kind==="daily"&&mode.route==="endurance")return buildEnduranceTrack(mode.trackId);
+  return (mode.kind === "daily" && mode.route !== "classic") || (mode.kind === "league" && mode.chapter===4)
     ? buildExtendedTrack(mode.trackId)
     : getTrack(mode.trackId);
 }
@@ -458,7 +496,7 @@ export function getTodayDateStr(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function getDailyMode(dateStr: string, route: "classic" | "three-turn" = "three-turn"): GameMode {
+export function getDailyMode(dateStr: string, route: "classic" | "three-turn" | "reactive" | "endurance" = "endurance"): GameMode {
   const [y, m, d] = dateStr.split("-").map(Number);
   const utc = Date.UTC(y, (m || 1) - 1, d || 1);
   const dayNumber = Math.max(1, Math.floor((utc - EPOCH_UTC) / 86400000) + 1);
@@ -469,7 +507,7 @@ export function getDailyMode(dateStr: string, route: "classic" | "three-turn" = 
     dateStr,
     dayNumber,
     trackId,
-    seed: route === "classic" ? `daily-${dateStr}` : `daily-${dateStr}-three-turn-v1`,
+    seed: route === "classic" ? `daily-${dateStr}` : route==="endurance" ? `daily-${dateStr}-endurance-v1` : `daily-${dateStr}-three-turn-v1`,
     route,
   };
 }

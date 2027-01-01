@@ -9,10 +9,10 @@ import type {
   TrackId,
 } from "./types.ts";
 import { MAX_ATTEMPTS } from "./engine.ts";
-import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack } from "./tracks.ts";
+import { CHAMPIONSHIP_TRACK_IDS, getDailyMode, getModeTrack, getTrack } from "./tracks.ts";
 
 export function getModeKey(mode: GameMode): string {
-  if (mode.kind === "daily") return mode.route === "classic" ? `daily:${mode.dateStr}` : `daily-three-turn:${mode.dateStr}`;
+  if (mode.kind === "daily") return mode.route === "classic" ? `daily:${mode.dateStr}` : mode.route === "endurance" ? `daily-endurance:${mode.dateStr}` : mode.route === "reactive" ? `daily-reactive:${mode.dateStr}` : `daily-three-turn:${mode.dateStr}`;
   if (mode.kind === "league") return `league:${mode.chapter}`;
   if (mode.kind === "free-practice") return `free-practice:${mode.trackId}`;
   if (mode.kind === "gauntlet") return `gauntlet:${mode.seed}`;
@@ -162,6 +162,16 @@ export function loadSession(mode: GameMode): SessionState {
   } catch {
     return createEmptySession(mode);
   }
+}
+
+/** Finish a pre-upgrade daily already played today; new daily sessions use reactive rivals. */
+export function currentDailyMode(date: string): GameMode {
+  const endurance = getDailyMode(date);
+  if (loadSession(endurance).attempts.length) return endurance;
+  const reactive = getDailyMode(date,"reactive");
+  if (loadSession(reactive).attempts.length) return reactive;
+  const legacy = getDailyMode(date, "three-turn");
+  return loadSession(legacy).attempts.length ? legacy : endurance;
 }
 
 export function saveSession(mode: GameMode, session: SessionState): void {

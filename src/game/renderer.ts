@@ -6,10 +6,10 @@ import type {
   SimState,
   TrackDef,
 } from "./types.ts";
-import { drawCircuit, DEFAULT_RENDER_OPTIONS, type RenderOptions } from "./circuitArt.ts";
+import { drawCircuit, arcadeGround, DEFAULT_RENDER_OPTIONS, type RenderOptions } from "./circuitArt.ts";
 import { drawCarBody, drawCarLights, drawContactShadow } from "./carArt.ts";
 
-const PX_PER_METER = 10.5;
+const PX_PER_METER = 13;
 
 const TELEMETRY_COLORS: Record<Archetype, string> = {
   "early-braker": "#ff4d5a",
@@ -398,7 +398,7 @@ export function renderSimulation(
   pitMark?: import("./pitWall.ts").PitWorldMark
 ): void {
   // Matte carbon-slate surround
-  ctx.fillStyle = state.track.streetWalls ? "#101a23" : state.track.isWet ? "#142128" : "#16241f";
+  ctx.fillStyle = arcadeGround(state.track);
   ctx.fillRect(0, 0, width, height);
 
   ctx.save();
@@ -415,13 +415,13 @@ export function renderSimulation(
     PX_PER_METER *
     state.camera.zoom *
     Math.min(1.15, Math.max(0.75, Math.min(width, height) / 720));
-  const anchorY = Math.min(height * 0.74, height - 38 - (state.player.y-state.camera.y)*scale);
+  const anchorY = Math.min(height * 0.74, height - Math.max(55,5.5*scale) - (state.player.y-state.camera.y)*scale);
   ctx.translate(width * 0.5 + shakeX, anchorY + shakeY);
   ctx.scale(scale, scale);
   ctx.translate(-state.camera.x, -state.camera.y);
 
   // 1. Track surface, floodlights, curbs, distance boards, finish gantry
-  drawCircuit(ctx, state.track, options.quality);
+  drawCircuit(ctx, state.track, options.quality,state.player.s);
 
   // Emission belongs below telemetry and solid cars, so clues stay legible.
   const inView = (x:number,y:number,r:number) =>
@@ -521,6 +521,21 @@ export function renderSimulation(
       false,
       lamp(car.s)
     );
+    // Tell before movement, and brake lights plus a short label on the reacting car.
+    if (car.defending || car.reactionBrake) {
+      const label = car.defending ? (car.defending < 0 ? "← DEFEND" : "DEFEND →") : "BRAKING";
+      ctx.save();
+      ctx.translate(car.x, car.y - 3.2);
+      ctx.font = "bold 1.35px monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(9,13,18,.94)";
+      const w = ctx.measureText(label).width + 1.1;
+      ctx.fillRect(-w/2,-.9,w,1.8);
+      ctx.fillStyle = car.defending ? "#ffcf70" : "#ff9292";
+      ctx.fillText(label,0,0);
+      ctx.restore();
+    }
   }
 
   // 8. Player Car (with 1.2s invulnerability flicker + cyan shield ring in Gauntlet)

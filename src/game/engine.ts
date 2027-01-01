@@ -15,6 +15,7 @@ import type {
 import { createPrng, randRange } from "./prng.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
 import { LEAGUE_CHAPTERS, LEAGUE_RIVALS } from "./league.ts";
+import { reactToApproach } from "./reactivePack.ts";
 import { packInput, unpackInput } from "./ghostCodec.ts";
 
 export const DT = 1 / 60;
@@ -121,7 +122,7 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
   const timeline: { s: number; d: number; v: number }[] = [];
   let s = 0;
   let v = PLAYER_START_V;
-  for (let tick = 0; tick <= (track.sectors ? 2400 : 660); tick++) {
+  for (let tick = 0; tick <= ((track.sectors?.length??0)>3 ? 7200 : track.sectors ? 2400 : 660); tick++) {
     const ref = evalAtS(s);
     if (v < ref.targetV) {
       v = Math.min(ref.targetV, v + 22 * track.grip * DT);
@@ -185,13 +186,17 @@ function buildAiSpecs(
 
     const targetFinishT = id === 1 ? 8.15 : 8.35 + (id - 1) * 0.16 + randRange(rng, -0.05, 0.05);
     // Spread passes throughout the full daily, not just the opening straight.
-    const desiredPassT = 2.0 + (15-id) * 1.29;
+    const long=(track.sectors?.length??0)>3;
+    const desiredPassT = long ? 3+(15-id)*((track.finishS/65*.91-3)/14) : 2.0 + (15-id) * 1.29;
     const passTarget = safe.evalAtTime(desiredPassT);
-    const baseSpeed = track.sectors ? Math.max(30, (passTarget.s - s0) / desiredPassT) : (track.finishS - s0) / targetFinishT;
+    const longPace=track.isWet?65.2:66.25;
+    const loss=archetype==="early-braker"?10.5:archetype==="spinout-hazard"?12:0;
+    const baseSpeed = long ? Math.max(30,longPace-(s0-loss)/desiredPassT)
+      : track.sectors ? Math.max(30, (passTarget.s - s0) / desiredPassT) : (track.finishS - s0) / targetFinishT;
 
     let bestT = 1.0;
     let bestDs = Infinity;
-    for (let tick = 10; tick <= (track.sectors ? 1920 : 560); tick += 2) {
+    for (let tick = 10; tick <= ((track.sectors?.length??0)>3 ? 6000 : track.sectors ? 1920 : 560); tick += 2) {
       const t = tick * DT;
       const ref = safe.evalAtTime(t);
       const approxS = s0 + baseSpeed * t - (archetype === "early-braker" || archetype === "spinout-hazard" ? 6 : 0);
@@ -202,7 +207,7 @@ function buildAiSpecs(
       }
     }
 
-    const passRef = safe.evalAtTime(bestT);
+    const passRef = long ? {s:longPace*desiredPassT,...safe.evalAtS(longPace*desiredPassT)} : safe.evalAtTime(bestT);
     const passHw = sampleTrack(track, passRef.s).halfWidth;
 
     const roomRight = passHw - 1.5 - passRef.d;
@@ -307,7 +312,7 @@ function auditCorridorClearance(
   for (let iter = 0; iter < 5; iter++) {
     let worstOverlap = 0;
     let pushSign = defaultSign || 1;
-    for (let tick = 0; tick <= (track.sectors ? 1920 : 560); tick += 2) {
+    for (let tick = 0; tick <= ((track.sectors?.length??0)>3 ? 6000 : track.sectors ? 1920 : 560); tick += 2) {
       const t = tick * DT;
       const ref = safe.evalAtTime(t);
       const st = evaluateAiCar(track, spec, t);
@@ -514,6 +519,7 @@ export function createSimulation(
     },
     aiSpecs,
     aiCars,
+    packMoves: [],
     chainReaction,
     chalkArrows,
     position: 16,
@@ -564,6 +570,8 @@ export function createSimulation(
 
 function formatForensicCarMessage(car: AiCarState, time: number): string {
   const t = time.toFixed(1);
+  if (car.defending) return `Car #${car.id} defended the ${car.defending < 0 ? "left" : "right"} line at ${t}s`;
+  if (car.reactionBrake) return `Car #${car.id} braked as the pack shifted at ${t}s`;
   switch (car.archetype) {
     case "inside-divebomber":
       return `Car #${car.id} divebombed inside at ${t}s`;
@@ -703,10 +711,11 @@ export function stepSimulation(state: SimState, input: InputState): void {
   for (let i = 0; i < state.aiSpecs.length; i++) {
     const car = evaluateAiCar(track, state.aiSpecs[i], aiTime);
     state.aiCars[i] = car;
-    if (car.s > player.s) {
-      carsAhead += 1;
-    }
   }
+  if (state.mode.kind === "daily" && (state.mode.route === "reactive" || state.mode.route === "endurance")) {
+    reactToApproach(track, player, state.aiCars, state.tick, state.packMoves);
+  }
+  for (const car of state.aiCars) if (car.s > player.s) carsAhead += 1;
 
   state.lastPosition = state.position;
   state.position = carsAhead + 1;
