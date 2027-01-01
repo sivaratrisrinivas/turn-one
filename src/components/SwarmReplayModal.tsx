@@ -10,7 +10,7 @@ import {
 import { decodeInputStream, unpackInput } from "@/game/ghostCodec";
 import { renderSimulation } from "@/game/renderer";
 import type { RenderOptions } from "@/game/circuitArt";
-import { getTrack } from "@/game/tracks";
+import { getModeTrack } from "@/game/tracks";
 import type {
   CrashScar,
   GameMode,
@@ -36,7 +36,7 @@ export default function SwarmReplayModal({ mode, session, renderOptions, onClose
   const [recordSeconds, setRecordSeconds] = useState<number>(0);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  const track = useMemo(() => getTrack(mode.trackId), [mode.trackId]);
+  const track = useMemo(() => getModeTrack(mode), [mode]);
 
   // Pre-compute primary run states (tick-by-tick snapshots or deterministic replay) and all prior attempt ghosts
   const replayBundle = useMemo(() => {
@@ -84,9 +84,8 @@ export default function SwarmReplayModal({ mode, session, renderOptions, onClose
     };
   }, [mode, session.attempts]);
 
-  const simCacheRef = useRef<SimState>(
-    createSimulation(mode, replayBundle.primaryLaunch)
-  );
+  const [initialSim] = useState(() => createSimulation(mode, replayBundle.primaryLaunch));
+  const simCacheRef = useRef<SimState>(initialSim);
   const tickRef = useRef<number>(0);
   const playingRef = useRef<boolean>(true);
   const slowMoRef = useRef<boolean>(false);
@@ -390,7 +389,7 @@ export default function SwarmReplayModal({ mode, session, renderOptions, onClose
             onClick={handleSaveClip}
             className="rounded border border-cyan-400/50 bg-cyan-500/15 px-3 py-1.5 font-mono text-[11px] font-bold tracking-wider text-cyan-300 transition hover:bg-cyan-500/25 disabled:opacity-50"
           >
-            {recording ? "RECORDING..." : "SAVE 8S CLIP"}
+            {recording ? "RECORDING..." : "SAVE REPLAY CLIP"}
           </button>
         </div>
 

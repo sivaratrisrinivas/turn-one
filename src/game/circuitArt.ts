@@ -493,11 +493,16 @@ function drawTrackSurface(
 function drawTrackLabels(ctx: CanvasRenderingContext2D, track: TrackDef): void {
   ctx.save();
   // Illuminated pit-wall braking distance boards (150M / 100M / 50M)
-  const boards = [
-    { s: track.apexS - 150, label: "150M" },
-    { s: track.apexS - 100, label: "100M" },
-    { s: track.apexS - 50, label: "50M" },
-  ];
+  const boards = (track.sectors??[{apexS:track.apexS}]).flatMap(sector=>[150,100,50].map(distance=>({s:sector.apexS-distance,label:`${distance}M`})));
+  for(const [index,sector] of (track.sectors??[]).entries()){
+    if(!index)continue;
+    const p=trackToWorld(track,sector.startS,0);
+    ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.heading);
+    ctx.strokeStyle="rgba(56,189,248,.72)";ctx.lineWidth=.22;ctx.setLineDash([.8,.55]);
+    ctx.beginPath();ctx.moveTo(0,-p.halfWidth);ctx.lineTo(0,p.halfWidth);ctx.stroke();ctx.setLineDash([]);
+    ctx.rotate(-p.heading);ctx.fillStyle="#101922";ctx.fillRect(-4.4,-2.8,8.8,1.8);
+    ctx.fillStyle="#7dd3fc";ctx.font="bold 1.1px monospace";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(`TURN ${index+1}/3`,0,-1.9);ctx.restore();
+  }
   for (const b of boards) {
     if (b.s < 20) continue;
     const hw = trackToWorld(track, b.s, 0).halfWidth;

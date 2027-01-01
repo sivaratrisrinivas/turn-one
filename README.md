@@ -1,6 +1,6 @@
 # Turn One
 
-Wordle meets car racing: 6 tries a day to survive the first corner and finish first, plus 12 night tracks and an endless 3-life mode when you want to keep driving.
+Wordle meets car racing: start 16th, finish first, and learn from every crash. Six tries for a continuous three-turn daily circuit, unlimited single-corner practice, 12 night tour tracks, and an endless three-life mode.
 
 - **Play live:** [turn-one-zeta.vercel.app](https://turn-one-zeta.vercel.app)
 - **Demo video (26s):** [Watch turn-one-demo.mp4](docs/media/turn-one-demo.mp4)
@@ -18,10 +18,10 @@ I read Sunil Pai's [Second Nature](https://secondnature.sunilpai.dev) post and w
 
 ## How it works
 
-1. **5 red lights, then go:** Every day drops everyone into the exact same 8-second, 16-car corner. Time your start right as the lights go out for a clean jump off last place.
-2. **Try 1 is blind, then the road remembers:** You only see headlights and brake lights on your first run, but every wreck stamps a numbered mark on the asphalt, reveals arrows showing where the other cars cut, and replays your old failed drives right beside you.
-3. **Zero distractions while driving:** The second the lights go out, every extra button fades off the screen so your eyes stay on the road and cars.
-4. **Keep driving or race a friend:** Switch to the 12-track Night World Tour (with street walls, rain, oil patches, and 36 medals) or Endless Night Gauntlet (3 lives, nonstop corners). Beat any track and your whole run packs into one link so a friend can race your exact drive with no account or login.
+1. **5 red lights, then go:** Every day drops everyone into the same deterministic 16-car, roughly 20–25-second three-turn race. Time your start right as the lights go out for a clean jump off last place.
+2. **Try 1 is blind, then the road remembers:** You only see headlights and brake lights on your first run, but every wreck stamps a numbered mark on the asphalt, briefly replays the actual last moment and reveals observed clues. Your old failed drives replay beside you.
+3. **Zero distractions while driving:** The second the lights go out, mode controls hide; your objective, position, try counter, current turn and race progress stay visible.
+4. **Keep driving or race a friend:** Try one corner with unlimited retries in Practice, or switch to the 12-track Night World Tour (with street walls, rain, oil patches, and 36 medals) or Endless Night Gauntlet (3 lives, nonstop corners). Beat any track and your whole run packs into one link so a friend can race your exact drive with no account or login.
 
 ## Stack
 
@@ -38,7 +38,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. Run `npm test` to verify all 17 engine tests.
+Open `http://localhost:3000`. Run `npm test` to verify the engine, legacy ghosts, new daily routes, attempt persistence and incident replay.
 
 ## Credits
 
@@ -49,3 +49,5 @@ Inspired by Sunil Pai's (`@threepointone`) [Second Nature](https://secondnature.
 Architecture, controls, simulation rules, medal thresholds, and test coverage live in [docs/details.md](docs/details.md).
 
 Choose Performance, Balanced, or Cinematic from the launch card. The night-circuit artwork, rendering approximations, and reproducible before/after validation are documented in [docs/visual-audit.md](docs/visual-audit.md).
+
+**Player-feedback release:** See [docs/player-feedback.md](docs/player-feedback.md) for rules, evidence, limitations and a human playtest checklist.

@@ -393,7 +393,8 @@ export function renderSimulation(
   showAttemptGhosts: boolean,
   challengerGhost: GhostReplay | null,
   replayWatermark?: { title: string; speedKmh: number; time: number; position: number },
-  options: RenderOptions = DEFAULT_RENDER_OPTIONS
+  options: RenderOptions = DEFAULT_RENDER_OPTIONS,
+  reviewImpact?: import("./types.ts").CrashInfo
 ): void {
   // Matte carbon-slate surround
   ctx.fillStyle = state.track.streetWalls ? "#101a23" : state.track.isWet ? "#142128" : "#16241f";
@@ -403,7 +404,7 @@ export function renderSimulation(
 
   let shakeX = 0;
   let shakeY = 0;
-  if (!options.reducedMotion && state.camera.shakeTimer > 0) {
+  if (!options.reducedMotion && state.crash?.culpritArchetype !== "pace" && state.camera.shakeTimer > 0) {
     const mag = state.camera.shakeIntensity * (state.camera.shakeTimer / 0.28);
     shakeX = Math.sin(state.camera.shakeTimer * 95) * mag;
     shakeY = Math.cos(state.camera.shakeTimer * 120) * mag;
@@ -588,8 +589,20 @@ export function renderSimulation(
     ctx.restore();
   }
 
+  // During the half-speed review highlight the actual involved rival or barrier contact.
+  if (reviewImpact) {
+    const car=state.aiCars.find(candidate=>candidate.id===reviewImpact.culpritCarId);
+    const focus=car??reviewImpact;
+    ctx.save();
+    ctx.translate(focus.x,focus.y);
+    ctx.strokeStyle="#ffb020";ctx.lineWidth=.25;
+    ctx.setLineDash([.65,.35]);
+    ctx.beginPath();ctx.arc(0,0,3.05,0,Math.PI*2);ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
   // 10. Precision Impact Reticle & Crash Sparks
-  if (state.status === "crashed" && state.crash) {
+  if (state.status === "crashed" && state.crash && state.crash.culpritArchetype !== "pace") {
     ctx.save();
     ctx.translate(state.crash.x, state.crash.y);
 
@@ -668,7 +681,7 @@ export function renderSimulation(
   }
 
   // Optical Shutter Snap on crash (brief 1-frame flash + corner viewfinder brackets)
-  if (state.status === "crashed") {
+  if (state.status === "crashed" && state.crash?.culpritArchetype !== "pace") {
     ctx.save();
     if (!options.reducedMotion && state.hitStopTimer > 0.14) {
       ctx.fillStyle = "rgba(255, 255, 255, 0.16)";

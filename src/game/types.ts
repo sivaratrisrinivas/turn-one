@@ -15,8 +15,9 @@ export type TrackId =
 export type LaunchQuality = "perfect" | "normal" | "bog";
 
 export type GameMode =
-  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string }
+  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" }
   | { kind: "practice"; trackId: TrackId; label: string; seed: string }
+  | { kind: "free-practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "gauntlet"; trackId: TrackId; seed: string };
 
 export type Archetype =
@@ -49,6 +50,14 @@ export interface OilPatch {
   halfWidth: number;
 }
 
+export interface RaceSector {
+  name: string;
+  startS: number;
+  endS: number;
+  apexS: number;
+  targetV: number;
+}
+
 export interface TrackDef {
   id: TrackId;
   order: number;
@@ -69,6 +78,7 @@ export interface TrackDef {
   samples: TrackSample[];
   sampleStep: number;
   minS: number;
+  sectors?: readonly RaceSector[];
 }
 
 export interface AiCarSpec {
@@ -85,6 +95,7 @@ export interface AiCarSpec {
   spinDir: -1 | 1;
   chainReactionTime?: number;
   chainReactionDeflectD?: number;
+  corridor?: { side: -1 | 1; waypoints: readonly { s: number; d: number; targetV: number }[] };
 }
 
 export interface AiCarState {
@@ -231,7 +242,7 @@ export interface GhostReplay {
 }
 
 export interface AttemptRecord {
-  attemptNumber: number; // 1..6
+  attemptNumber: number; // Unlimited in free practice
   won: boolean;
   position: number; // 1..16
   time: number; // seconds
@@ -254,6 +265,7 @@ export interface SessionState {
   bestPath: { x: number; y: number; s: number }[];
   completed: boolean;
   won: boolean;
+  pendingAttempt?: { attemptNumber: number; launchQuality: LaunchQuality };
 }
 
 export interface MedalProgress {

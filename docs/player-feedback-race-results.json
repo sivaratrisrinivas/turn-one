@@ -1,0 +1,68 @@
+[
+  {
+    "status": "running",
+    "tick": 240,
+    "time": 4,
+    "s": 256.1883611111101,
+    "d": -2.5433141452158825,
+    "speed": 57.7283333333329,
+    "position": 14,
+    "track": "interlagos-senna-s",
+    "nearMiss": 0
+  },
+  {
+    "status": "running",
+    "tick": 480,
+    "time": 8,
+    "s": 527.7706055555515,
+    "d": 1.2108163656869062,
+    "speed": 71.57899999999985,
+    "position": 10,
+    "track": "interlagos-senna-s",
+    "nearMiss": 0
+  },
+  {
+    "status": "running",
+    "tick": 720,
+    "time": 12,
+    "s": 784.7364222222168,
+    "d": 1.851862075261978,
+    "speed": 67.80599999999916,
+    "position": 7,
+    "track": "interlagos-senna-s",
+    "nearMiss": 0
+  },
+  {
+    "status": "running",
+    "tick": 960,
+    "time": 16,
+    "s": 1067.504549999995,
+    "d": 0.6177472133544396,
+    "speed": 59.94966666666617,
+    "position": 1,
+    "track": "interlagos-senna-s",
+    "nearMiss": 0
+  },
+  {
+    "status": "running",
+    "tick": 1200,
+    "time": 20,
+    "s": 1324.5866055555487,
+    "d": 0.45959130396796943,
+    "speed": 73,
+    "position": 1,
+    "track": "interlagos-senna-s",
+    "nearMiss": 0
+  },
+  {
+    "status": "finished",
+    "tick": 1242,
+    "time": 20.7,
+    "s": 1375.68660555555,
+    "d": 0.9723366605907179,
+    "speed": 73,
+    "position": 1,
+    "track": "interlagos-senna-s",
+    "nearMiss": 0
+  }
+]

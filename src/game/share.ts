@@ -8,10 +8,12 @@ import type {
   SessionState,
   TrackId,
 } from "./types.ts";
-import { CHAMPIONSHIP_TRACK_IDS, getTrack } from "./tracks.ts";
+import { MAX_ATTEMPTS } from "./engine.ts";
+import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack } from "./tracks.ts";
 
 export function getModeKey(mode: GameMode): string {
-  if (mode.kind === "daily") return `daily:${mode.dateStr}`;
+  if (mode.kind === "daily") return mode.route === "classic" ? `daily:${mode.dateStr}` : `daily-three-turn:${mode.dateStr}`;
+  if (mode.kind === "free-practice") return `free-practice:${mode.trackId}`;
   if (mode.kind === "gauntlet") return `gauntlet:${mode.seed}`;
   return `practice:${mode.trackId}`;
 }
@@ -32,6 +34,7 @@ export function formatAttemptRow(attempt: AttemptRecord): string {
   if (attempt.won) {
     return `${attempt.attemptNumber}: 🟩🟩🟩🟩🟩🏁 P1 · ${attempt.time.toFixed(2)}s`;
   }
+  if (attempt.crashMessage === "Run interrupted (try used)") return `${attempt.attemptNumber}: ⏭ Abandoned (try used)`;
   const greenCount = Math.max(0, Math.min(5, attempt.segmentsReached));
   const blacks = Math.max(0, 5 - greenCount);
   const bar = "🟩".repeat(greenCount) + "💥" + "⬛".repeat(blacks);
@@ -39,12 +42,12 @@ export function formatAttemptRow(attempt: AttemptRecord): string {
 }
 
 export function formatShareCard(mode: GameMode, session: SessionState): string {
-  const track = getTrack(mode.trackId);
+  const track = getModeTrack(mode);
   const headerTitle =
     mode.kind === "daily"
       ? `TURN ONE #${mode.dayNumber} · ${track.name}`
-      : `TURN ONE · ${track.name} (Practice)`;
-  const score = session.won ? `${session.attempts.length}/6 🏁` : `X/6 💥`;
+      : `TURN ONE · ${track.name} (${mode.kind==="free-practice"?"Free Practice":"Tour"})`;
+  const score = mode.kind==="free-practice" ? `${session.attempts.at(-1)?.attemptNumber??0} runs${session.won?" 🏁":""}` : session.won ? `${session.attempts.length}/6 🏁` : `X/6 💥`;
   const lines = [`${headerTitle} · ${score}`];
   for (const att of session.attempts) {
     lines.push(formatAttemptRow(att));
@@ -110,6 +113,20 @@ export function createEmptyChampionship(): ChampionshipProgress {
 const STORAGE_PREFIX = "turn-one-session-v1:";
 const CHAMPIONSHIP_STORAGE_ID = "turn-one-championship-v3";
 
+/** A finite run is reserved at lights-out. Reloading cannot restore a spent try. */
+export function recoverInterruptedAttempt(mode: GameMode, session: SessionState): SessionState {
+  const pending=session.pendingAttempt;
+  if(!pending)return session;
+  const updated={...session,pendingAttempt:undefined};
+  if(mode.kind==="free-practice"||mode.kind==="gauntlet"||session.completed)return updated;
+  const next=(session.attempts.at(-1)?.attemptNumber??0)+1;
+  if(pending.attemptNumber!==next || next>MAX_ATTEMPTS)return updated;
+  return {...updated,attempts:[...session.attempts,{
+    attemptNumber:next,won:false,position:16,time:0,maxS:0,segmentsReached:0,
+    crashMessage:"Run interrupted (try used)",launchQuality:pending.launchQuality,crashScar:null,
+  }],completed:next>=MAX_ATTEMPTS};
+}
+
 export function loadSession(mode: GameMode): SessionState {
   if (typeof window === "undefined") return createEmptySession(mode);
   try {
@@ -117,7 +134,7 @@ export function loadSession(mode: GameMode): SessionState {
     if (!raw) return createEmptySession(mode);
     const parsed = JSON.parse(raw) as Partial<SessionState>;
     if (!parsed || !Array.isArray(parsed.attempts)) return createEmptySession(mode);
-    return {
+    const restored: SessionState = {
       modeKey: parsed.modeKey ?? getModeKey(mode),
       attempts: parsed.attempts.map((a) => ({
         ...a,
@@ -135,7 +152,12 @@ export function loadSession(mode: GameMode): SessionState {
       bestPath: Array.isArray(parsed.bestPath) ? parsed.bestPath : [],
       completed: Boolean(parsed.completed),
       won: Boolean(parsed.won),
+      pendingAttempt: parsed.pendingAttempt && Number.isInteger(parsed.pendingAttempt.attemptNumber) &&
+        (["normal","perfect","bog"].includes(parsed.pendingAttempt.launchQuality)) ? parsed.pendingAttempt : undefined,
     };
+    const recovered=recoverInterruptedAttempt(mode,restored);
+    if(restored.pendingAttempt)saveSession(mode,recovered);
+    return recovered;
   } catch {
     return createEmptySession(mode);
   }

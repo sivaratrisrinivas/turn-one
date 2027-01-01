@@ -20,13 +20,19 @@ import {
   CHAMPIONSHIP_TRACK_IDS,
   getDailyMode,
   getPracticeMode,
+  getFreePracticeMode,
+  getModeTrack,
+  getTurnIndex,
   sampleTrack,
 } from "../src/game/tracks.ts";
 import {
   formatShareCard,
   createEmptySession,
+  getModeKey,
+  recoverInterruptedAttempt,
   evaluateMedals,
 } from "../src/game/share.ts";
+import {rememberReviewFrame,createIncidentReview,reviewFrame,reviewDuration} from "../src/game/incidentReview.ts";
 import type { GameMode, InputState, LaunchQuality, SimState } from "../src/game/types.ts";
 
 function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal"): SimState {
@@ -51,7 +57,7 @@ function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal"): Si
     return { d: last.d, v: last.targetV };
   }
 
-  for (let step = 0; step < 640; step++) {
+  for (let step = 0; step < 3300; step++) {
     if (sim.status === "finished" || sim.status === "crashed") break;
 
     const p = sim.player;
@@ -353,7 +359,7 @@ test("solvability: today (2026-12-26) + 30 consecutive future daily seeds are be
   for (let offset = 0; offset <= 30; offset++) {
     const d = new Date(startUtc + offset * 86400000);
     const dateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
-    const mode = getDailyMode(dateStr);
+    const mode = getDailyMode(dateStr,"classic");
     const result = driveToWin(mode);
     assert.equal(
       result.status,
@@ -460,4 +466,103 @@ test("gauntlet: near-miss combo multiplier increases score and resets on hit", (
   assert.ok(sim.gauntlet!.combo >= 2, "Near-miss must increment Gauntlet combo multiplier");
   assert.ok(sim.gauntlet!.maxCombo >= 2);
   assert.ok(sim.gauntlet!.score > 250);
+});
+
+
+test("three-turn daily: 120 consecutive seeds have a deterministic collision-free P1 solution in 20–25s", () => {
+  const seen = new Set<string>();
+  for(let offset=0; offset<120; offset++){
+    const date=new Date(Date.UTC(2027,0,2+offset)).toISOString().slice(0,10);
+    const mode=getDailyMode(date);
+    const track=getModeTrack(mode);
+    seen.add(track.id);
+    assert.equal(track.sectors?.length,3);
+    assert.equal(getTurnIndex(track,0),1);
+    assert.equal(getTurnIndex(track,track.sectors![0].endS),2);
+    assert.equal(getTurnIndex(track,track.sectors![1].endS),3);
+    assert.equal(getTurnIndex(track,track.finishS),3);
+    const result=driveToWin(mode);
+    assert.equal(result.status,"finished",`${date}: ${result.crash?.message}`);
+    assert.equal(result.position,1,date);
+    assert.ok(result.time>=20 && result.time<=25,`${date}: ${result.time}s`);
+    // At least one rival remains ahead entering the last third; not a lonely straight.
+    const atSecondEnd=replayInputsToGhostFrames(mode,result.recordedInputs.slice(0, Math.floor(result.recordedInputs.length*.63)),result.launchQuality);
+    assert.ok(atSecondEnd.position>1,`${date}: all overtakes happened too early`);
+  }
+  assert.equal(seen.size,12);
+});
+
+test("new daily and unlimited practice share full runs; classic daily links and storage stay separate", () => {
+  const date="2027-01-02";
+  const mode=getDailyMode(date);
+  const result=driveToWin(mode);
+  assert.ok(result.recordedInputs.length>1200);
+  const decoded=decodeGhostChallenge(encodeGhostChallenge(mode,result.time,result.recordedInputs,result.launchQuality));
+  assert.ok(decoded);
+  assert.deepEqual(decoded.mode,mode);
+  assert.deepEqual(decoded.inputs,result.recordedInputs);
+  assert.equal(replayInputsToGhostFrames(decoded.mode,decoded.inputs,decoded.launchQuality).finishTime,result.time);
+  const classic=getDailyMode(date,"classic");
+  const old=driveToWin(classic);
+  const oldLink=decodeGhostChallenge(encodeGhostChallenge(classic,old.time,old.recordedInputs));
+  assert.ok(oldLink);
+  assert.deepEqual(oldLink.mode,classic);
+  assert.notEqual(getModeKey(mode),getModeKey(classic));
+  const free=getFreePracticeMode("monza-t1"),tour=getPracticeMode("monza-t1");
+  assert.notEqual(getModeKey(free),getModeKey(tour));
+  assert.equal(getModeTrack(free),getModeTrack(tour));
+  const practice=driveToWin(free);
+  const freeLink=decodeGhostChallenge(encodeGhostChallenge(free,practice.time,practice.recordedInputs));
+  assert.ok(freeLink);
+  assert.deepEqual(freeLink.mode,free);
+});
+
+
+test("finite attempts survive interrupted runs; unlimited practice does not spend daily tries", () => {
+  const mode=getDailyMode("2027-01-02");
+  let session=createEmptySession(mode);
+  for(let n=1;n<=6;n++){
+    session=recoverInterruptedAttempt(mode,{...session,pendingAttempt:{attemptNumber:n,launchQuality:"normal"}});
+    assert.equal(session.attempts.length,n);
+    assert.equal(session.completed,n===6);
+    assert.equal(session.pendingAttempt,undefined);
+    assert.deepEqual(recoverInterruptedAttempt(mode,session),session);
+  }
+  const free=getFreePracticeMode("monza-t1"),practice=createEmptySession(free);
+  assert.equal(recoverInterruptedAttempt(free,{...practice,pendingAttempt:{attemptNumber:1,launchQuality:"normal"}}).attempts.length,0);
+});
+
+
+test("incident review is bounded, replays real frames, and never changes the simulation", () => {
+  const sim=createSimulation(getDailyMode("2027-01-02"));
+  const frames: SimState[]=[];
+  while(sim.status!=="crashed" && sim.tick<180){
+    stepSimulation(sim,{left:true,right:false,brake:false});
+    rememberReviewFrame(frames,sim);
+  }
+  assert.equal(sim.status,"crashed");
+  const impact=sim.crash;
+  const review=createIncidentReview(frames,sim);
+  assert.ok(review);
+  assert.ok(review.frames.length<=25 && reviewDuration(review)<=1.85);
+  assert.ok(reviewFrame(review).tick<sim.tick);
+  const last=review.frames.at(-1)!;
+  assert.equal(last.tick,sim.tick);
+  assert.deepEqual(last.player,sim.player);
+  assert.equal(review.impact,impact);
+  review.elapsed=reviewDuration(review);
+  assert.equal(reviewFrame(review).tick,sim.tick);
+  assert.equal(sim.status,"crashed");
+  assert.equal(sim.crash,impact);
+});
+
+test("all extended circuit centerlines stay separated beyond local adjacent geometry",()=>{
+  for(const id of CHAMPIONSHIP_TRACK_IDS){
+    const mode:GameMode={kind:"daily",dateStr:"2027-01-02",dayNumber:8,trackId:id,seed:"geometry",route:"three-turn"};
+    const track=getModeTrack(mode),samples=track.samples.filter((_,i)=>i%10===0);
+    for(let i=0;i<samples.length;i++)for(let j=i+17;j<samples.length;j++){
+      const a=samples[i],b=samples[j];
+      assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>a.halfWidth+b.halfWidth,`${id} overlap ${a.s} / ${b.s}`);
+    }
+  }
 });
