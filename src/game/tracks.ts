@@ -404,7 +404,7 @@ function buildExtendedTrack(trackId: TrackId): TrackDef {
 }
 
 export function getModeTrack(mode: GameMode): TrackDef {
-  return mode.kind === "daily" && mode.route === "three-turn"
+  return (mode.kind === "daily" && mode.route === "three-turn") || (mode.kind === "league" && mode.chapter===4)
     ? buildExtendedTrack(mode.trackId)
     : getTrack(mode.trackId);
 }

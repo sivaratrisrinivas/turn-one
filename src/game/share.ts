@@ -13,6 +13,7 @@ import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack } from "./tracks.ts";
 
 export function getModeKey(mode: GameMode): string {
   if (mode.kind === "daily") return mode.route === "classic" ? `daily:${mode.dateStr}` : `daily-three-turn:${mode.dateStr}`;
+  if (mode.kind === "league") return `league:${mode.chapter}`;
   if (mode.kind === "free-practice") return `free-practice:${mode.trackId}`;
   if (mode.kind === "gauntlet") return `gauntlet:${mode.seed}`;
   return `practice:${mode.trackId}`;
@@ -46,7 +47,7 @@ export function formatShareCard(mode: GameMode, session: SessionState): string {
   const headerTitle =
     mode.kind === "daily"
       ? `TURN ONE #${mode.dayNumber} · ${track.name}`
-      : `TURN ONE · ${track.name} (${mode.kind==="free-practice"?"Free Practice":"Tour"})`;
+      : `TURN ONE · ${track.name} (${mode.kind==="free-practice"?"Free Practice":mode.kind==="league"?"Rival League":"Tour"})`;
   const score = mode.kind==="free-practice" ? `${session.attempts.at(-1)?.attemptNumber??0} runs${session.won?" 🏁":""}` : session.won ? `${session.attempts.length}/6 🏁` : `X/6 💥`;
   const lines = [`${headerTitle} · ${score}`];
   for (const att of session.attempts) {

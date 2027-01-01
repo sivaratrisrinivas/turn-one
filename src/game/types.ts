@@ -18,7 +18,8 @@ export type GameMode =
   | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" }
   | { kind: "practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "free-practice"; trackId: TrackId; label: string; seed: string }
-  | { kind: "gauntlet"; trackId: TrackId; seed: string };
+  | { kind: "gauntlet"; trackId: TrackId; seed: string }
+  | { kind: "league"; chapter: number; trackId: TrackId; label: string; seed: string };
 
 export type Archetype =
   | "early-braker"

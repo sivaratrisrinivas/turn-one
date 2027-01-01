@@ -1,0 +1,11 @@
+{
+  "league_initial_locks": true,
+  "league_recovered_real_wins": 5,
+  "second_chance_live_success": true,
+  "ranked_attempts_after_training": 1,
+  "one_advice_marker": true,
+  "pit_round_trip_separate_contexts": true,
+  "coached_run_ranked_session_unchanged": true,
+  "mobile_touch": true,
+  "page_errors": []
+}
