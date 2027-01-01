@@ -1,11 +1,11 @@
-import json, time
+import json, time, os
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:3097"
+BASE = os.environ.get("BASE", "http://127.0.0.1:3097")
 VALID_GHOST = "AjceoAC08PDwsPLy8rLw8PCw"
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True, executable_path="/usr/bin/google-chrome")
+    browser = p.chromium.launch(headless=True, executable_path=os.environ.get("CHROMIUM_PATH", "/usr/bin/google-chrome"), args=["--no-sandbox", "--disable-dev-shm-usage"])
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     console_errors = []
     page_errors = []
@@ -29,15 +29,15 @@ with sync_playwright() as p:
 
     # 3. Select Monaco Sainte Devote, trigger 5-Red-Lights gantry, capture lights, then crash into street wall
     page.get_by_test_id("tour-circuit-monaco-sainte-devote").click()
+    page.get_by_role("heading",name="Monaco Sainte Dévote").wait_for()
+    page.keyboard.down("ArrowLeft")
     page.get_by_test_id("launch-btn").click()
     gantry = page.get_by_test_id("f1-gantry")
     gantry.wait_for(state="visible", timeout=3000)
     time.sleep(0.32)
     page.screenshot(path="/tmp/turn-one-v4-lights.png")
 
-    # Wait for lights out + auto-launch, then steer left into Sainte Devote street wall
-    time.sleep(0.85)
-    page.keyboard.down("ArrowLeft")
+    # Left was held before launching: independent of screenshot or scheduler latency.
     banner = page.get_by_test_id("forensic-banner")
     banner.wait_for(state="visible", timeout=5000)
     page.keyboard.up("ArrowLeft")

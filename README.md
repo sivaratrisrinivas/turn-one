@@ -47,3 +47,5 @@ Inspired by Sunil Pai's (`@threepointone`) [Second Nature](https://secondnature.
 ## More details
 
 Architecture, controls, simulation rules, medal thresholds, and test coverage live in [docs/details.md](docs/details.md).
+
+Choose Performance, Balanced, or Cinematic from the launch card. The night-circuit artwork, rendering approximations, and reproducible before/after validation are documented in [docs/visual-audit.md](docs/visual-audit.md).
