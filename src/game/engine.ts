@@ -14,6 +14,7 @@ import type {
 } from "./types.ts";
 import { createPrng, randRange } from "./prng.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
+import { LEAGUE_CHAPTERS, LEAGUE_RIVALS } from "./league.ts";
 import { packInput, unpackInput } from "./ghostCodec.ts";
 
 export const DT = 1 / 60;
@@ -142,7 +143,8 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
 function buildAiSpecs(
   track: TrackDef,
   rng: () => number,
-  safe: SafeProfile
+  safe: SafeProfile,
+  leagueFocus?: Archetype | null
 ): { specs: AiCarSpec[]; chainReaction: ChainReactionIncident | null } {
   const pool: Archetype[] = [
     "early-braker",
@@ -171,7 +173,11 @@ function buildAiSpecs(
   const specs: AiCarSpec[] = [];
 
   for (let id = 1; id <= 15; id++) {
-    const archetype: Archetype = id === 1 ? "clean-leader" : pool[id - 2];
+    // Named league rivals retain their habits throughout the campaign.
+    // Supporting cars reinforce the chapter lesson; legacy modes stay unchanged.
+    const archetype: Archetype = id === 1 ? "clean-leader"
+      : leagueFocus !== undefined ? (LEAGUE_RIVALS[id] ?? (leagueFocus && [14,12,10].includes(id) ? leagueFocus : leagueFocus === null ? pool[id - 2] : "clean-leader"))
+      : pool[id - 2];
     const palette = ARCHETYPE_PALETTE[archetype];
 
     const rankFromBack = 16 - id;
@@ -470,7 +476,7 @@ export function createSimulation(
   const track = getModeTrack(mode);
   const rng = createPrng(mode.seed);
   const safe = buildSafeCorridor(track, rng);
-  const { specs: aiSpecs, chainReaction } = buildAiSpecs(track, rng, safe);
+  const { specs: aiSpecs, chainReaction } = buildAiSpecs(track, rng, safe, mode.kind==="league"?LEAGUE_CHAPTERS[mode.chapter]?.focus:undefined);
   const aiCars = aiSpecs.map((spec) => evaluateAiCar(track, spec, 0));
   const chalkArrows = buildChalkArrows(track, aiSpecs);
   const startWorld = trackToWorld(track, 0, 0);

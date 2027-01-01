@@ -1,9 +1,11 @@
+import {getLeagueMode} from "./league.ts";
 import type { GameMode, InputState, LaunchQuality, TrackId } from "./types.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getDailyMode, getFreePracticeMode, getPracticeMode } from "./tracks.ts";
 
 const CODEC_V1 = 1;
 const CODEC_V2 = 2;
 const CODEC_V3 = 3;
+const CODEC_V4 = 4;
 const DATE_EPOCH_UTC = Date.UTC(2020, 0, 1);
 const LEGACY_MAX_TICKS = 1200;
 const MAX_TICKS = 3600; // A full three-turn course at minimum speed is under 60 seconds.
@@ -148,15 +150,16 @@ export function encodeGhostChallenge(
   const finishMs = Math.max(0, Math.min(65535, Math.round(finishTimeSeconds * 1000)));
   const totalTicks = clippedInputs.length;
 
-  const headerLen = isPractice ? 6 : 8;
+  const headerLen = mode.kind==="league" ? 7 : isPractice ? 6 : 8;
   const buf = new Uint8Array(headerLen + rle.length);
   let offset = 0;
 
-  buf[offset++] = isNew ? CODEC_V3 : CODEC_V2;
+  buf[offset++] = mode.kind==="league" ? CODEC_V4 : isNew ? CODEC_V3 : CODEC_V2;
   buf[offset++] = flags;
   buf[offset++] = (finishMs >> 8) & 0xff;
   buf[offset++] = finishMs & 0xff;
 
+  if (mode.kind==="league")buf[offset++]=mode.chapter;
   if (mode.kind === "daily") {
     const days = dateStrToDays(mode.dateStr);
     buf[offset++] = (days >> 8) & 0xff;
@@ -176,7 +179,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   let offset = 0;
   const version = bytes[offset++];
-  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3) return null;
+  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3 && version !== CODEC_V4) return null;
 
   const flags = bytes[offset++];
   const isPractice = (flags & 1) === 1;
@@ -202,7 +205,12 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
   const finishTimeMs = (bytes[offset++] << 8) | bytes[offset++];
 
   let mode: GameMode;
-  if (isPractice) {
+  if(version===CODEC_V4){
+    if(!isPractice || (flags&0x80) || bytes.length<8)return null;
+    const chapter=getLeagueMode(bytes[offset++]);
+    if(!chapter || chapter.trackId!==trackId)return null;
+    mode=chapter;
+  } else if (isPractice) {
     mode = freePractice ? getFreePracticeMode(trackId) : getPracticeMode(trackId);
   } else {
     if (bytes.length < 9) return null;
@@ -213,7 +221,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
   }
 
   const totalTicks = (bytes[offset++] << 8) | bytes[offset++];
-  if (totalTicks <= 0 || totalTicks > (version === CODEC_V3 ? MAX_TICKS : LEGACY_MAX_TICKS)) return null;
+  if (totalTicks <= 0 || totalTicks > (version >= CODEC_V3 ? MAX_TICKS : LEGACY_MAX_TICKS)) return null;
 
   const rleSlice = bytes.subarray(offset);
   const inputs = rleDecodeInputs(rleSlice, totalTicks);

@@ -394,7 +394,8 @@ export function renderSimulation(
   challengerGhost: GhostReplay | null,
   replayWatermark?: { title: string; speedKmh: number; time: number; position: number },
   options: RenderOptions = DEFAULT_RENDER_OPTIONS,
-  reviewImpact?: import("./types.ts").CrashInfo
+  reviewImpact?: import("./types.ts").CrashInfo,
+  pitMark?: import("./pitWall.ts").PitWorldMark
 ): void {
   // Matte carbon-slate surround
   ctx.fillStyle = state.track.streetWalls ? "#101a23" : state.track.isWet ? "#142128" : "#16241f";
@@ -600,6 +601,13 @@ export function renderSimulation(
     ctx.beginPath();ctx.arc(0,0,3.05,0,Math.PI*2);ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
+  }
+  if(pitMark && inView(pitMark.x,pitMark.y,10)){
+    ctx.save();ctx.translate(pitMark.x,pitMark.y);ctx.strokeStyle="#38bdf8";ctx.lineWidth=.25;
+    ctx.setLineDash([.45,.35]);ctx.beginPath();ctx.arc(0,0,2.8,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle="#071a25";ctx.fillRect(-4.5,-4.7,9,1.5);ctx.fillStyle="#7dd3fc";
+    ctx.font="bold 1.0px monospace";ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText(pitMark.action==="brake"?"BRAKE HERE":pitMark.action==="left"?"← LEFT HERE":"RIGHT HERE →",0,-3.95);ctx.restore();
   }
   // 10. Precision Impact Reticle & Crash Sparks
   if (state.status === "crashed" && state.crash && state.crash.culpritArchetype !== "pace") {

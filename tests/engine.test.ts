@@ -12,6 +12,7 @@ import {
 } from "../src/game/engine.ts";
 import {
   encodeGhostChallenge,
+  unpackInput,
   decodeGhostChallenge,
   encodeInputStream,
   decodeInputStream,
@@ -35,68 +36,7 @@ import {
 import {rememberReviewFrame,createIncidentReview,reviewFrame,reviewDuration} from "../src/game/incidentReview.ts";
 import type { GameMode, InputState, LaunchQuality, SimState } from "../src/game/types.ts";
 
-function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal"): SimState {
-  const sim = createSimulation(mode, launchQuality);
-  const wps = sim.safeControlWaypoints;
-
-  function desiredAtS(s: number): { d: number; v: number } {
-    if (s <= wps[0].s) return { d: wps[0].d, v: wps[0].targetV };
-    for (let i = 0; i < wps.length - 1; i++) {
-      const a = wps[i];
-      const b = wps[i + 1];
-      if (s <= b.s) {
-        const t = (s - a.s) / Math.max(1, b.s - a.s);
-        const u = t * t * (3 - 2 * t);
-        return {
-          d: a.d + (b.d - a.d) * u,
-          v: a.targetV + (b.targetV - a.targetV) * u,
-        };
-      }
-    }
-    const last = wps[wps.length - 1];
-    return { d: last.d, v: last.targetV };
-  }
-
-  for (let step = 0; step < 3300; step++) {
-    if (sim.status === "finished" || sim.status === "crashed") break;
-
-    const p = sim.player;
-    const lookAheadS = p.s + 10;
-    const ref = desiredAtS(lookAheadS);
-    let targetD = ref.d;
-
-    for (const car of sim.aiCars) {
-      const ds = car.s - p.s;
-      if (ds > -3.5 && ds < 16) {
-        const dd = targetD - car.d;
-        if (Math.abs(dd) < 3.0) {
-          const pushDir = dd >= 0 ? 1 : -1;
-          const hw = sampleTrack(sim.track, lookAheadS).halfWidth;
-          const candidate = car.d + pushDir * 3.3;
-          if (Math.abs(candidate) < hw - 1.5) {
-            targetD = candidate;
-          } else {
-            targetD = car.d - pushDir * 3.3;
-          }
-        }
-      }
-    }
-
-    const hwNow = sampleTrack(sim.track, p.s).halfWidth;
-    targetD = Math.max(-(hwNow - 1.6), Math.min(hwNow - 1.6, targetD));
-
-    const errD = targetD - (p.d + p.vd * 0.14);
-    const input: InputState = {
-      left: errD < -0.25,
-      right: errD > 0.25,
-      brake: p.v > ref.v + 2.5,
-    };
-
-    stepSimulation(sim, input);
-  }
-
-  return sim;
-}
+import {driveToWin} from "./referenceDriver.ts";
 
 test("determinism: identical inputs produce bit-identical state across runs", () => {
   const mode = getDailyMode("2026-12-26");
@@ -565,4 +505,82 @@ test("all extended circuit centerlines stay separated beyond local adjacent geom
       assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>a.halfWidth+b.halfWidth,`${id} overlap ${a.s} / ${b.s}`);
     }
   }
+});
+
+
+import {getLeagueMode,LEAGUE_CHAPTERS,LEAGUE_RIVALS,leagueWin,canEnterLeague,type LeagueProgress} from "../src/game/league.ts";
+import {makeDrill,reconstructRun,drillCleared} from "../src/game/practiceLab.ts";
+import {parsePitLink,pitRequest,pitUrl,locatePitMark,comparePitRuns} from "../src/game/pitWall.ts";
+import type {AttemptRecord} from "../src/game/types.ts";
+
+test("Rival League: five solvable chapters, named rival behaviors, clean progression and V4 link",()=>{
+  let progress:LeagueProgress={};
+  assert.equal(canEnterLeague(progress,1),false);
+  assert.deepEqual(leagueWin(progress,4,1,20),{});
+  for(let i=0;i<LEAGUE_CHAPTERS.length;i++){
+    assert.ok(canEnterLeague(progress,i));
+    const mode=getLeagueMode(i)!;
+    const sim=createSimulation(mode);
+    for(const [id,archetype] of Object.entries(LEAGUE_RIVALS))assert.equal(sim.aiCars.find(c=>c.id===Number(id))?.archetype,archetype);
+    assert.equal(new Set(sim.aiCars.map(c=>c.archetype)).size,5);
+    for(const launch of ["normal","perfect","bog"] as const){
+      const result=driveToWin(mode,launch);
+      assert.equal(result.status,"finished",`chapter ${i}, ${launch}`);
+      assert.equal(result.position,1);
+      const decoded=decodeGhostChallenge(encodeGhostChallenge(mode,result.time,result.recordedInputs,launch));
+      assert.ok(decoded);assert.deepEqual(decoded.mode,mode);
+      assert.deepEqual(decoded.inputs,result.recordedInputs);
+      assert.equal(replayInputsToGhostFrames(decoded.mode,decoded.inputs,decoded.launchQuality).finishTime,result.time);
+      if(launch==="normal")progress=leagueWin(progress,i,2,result.time);
+    }
+  }
+  assert.equal(Object.keys(progress).length,5);
+  assert.equal(getLeagueMode(5),null);
+  assert.equal(canEnterLeague(progress,5),false);
+  assert.deepEqual(leagueWin(progress,0,5,200),progress);
+});
+
+function genuineFailure(mode:GameMode){
+  const valid=driveToWin(mode);
+  // Get well into a real race, then deliberately steer into the barrier.
+  const sim=reconstructRun(mode,valid.recordedInputs,"normal",160);
+  while(sim.status==="running"&&sim.tick<400)stepSimulation(sim,{left:true,right:false,brake:false});
+  assert.equal(sim.status,"crashed");
+  const attempt:AttemptRecord={attemptNumber:1,won:false,position:sim.position,time:sim.time,maxS:sim.player.s,segmentsReached:1,crashMessage:sim.crash!.message,rleInputs:encodeInputStream(sim.recordedInputs),launchQuality:"normal",crashScar:{attemptNumber:1,x:sim.crash!.x,y:sim.crash!.y,heading:sim.player.heading,skidTrail:sim.recentTrail}};
+  return {sim,attempt,valid};
+}
+test("Second Chance: rewind actual inputs two seconds, compare with old ghost, and change outcome without mutating original",()=>{
+  const mode=getLeagueMode(0)!;
+  const {sim,attempt,valid}=genuineFailure(mode);
+  const drill=makeDrill(mode,attempt);assert.ok(drill);
+  assert.equal(drill.startTick,Math.max(0,sim.tick-120));
+  const branch=reconstructRun(mode,drill.inputs,drill.launch,drill.startTick);
+  // The replayed prefix is exactly the original attempt on the shared history.
+  assert.deepEqual(branch.recordedInputs,sim.recordedInputs.slice(0,drill.startTick));
+  assert.equal(branch.player.x,drill.originalGhost.frames[drill.startTick].x);
+  while(branch.status==="running"&&branch.tick<valid.recordedInputs.length&&!drillCleared(branch,drill.targetS))stepSimulation(branch,unpackInput(valid.recordedInputs[branch.tick]));
+  assert.ok(drillCleared(branch,drill.targetS));
+  assert.equal(sim.status,"crashed");assert.equal(sim.tick,drill.originalGhost.frames.length-1);
+  assert.equal(attempt.won,false);
+});
+test("Pit Wall: deterministic real failure to coaching link to improved result, reject malformed and mismatched runs",()=>{
+  const mode=getLeagueMode(0)!,{attempt,valid}=genuineFailure(mode);
+  const request=pitRequest(mode,attempt);assert.ok(request&&request.kind==="coach");
+  const selected={tick:Math.min(130,request.original.inputs.length-1),action:"brake" as const};
+  const url=pitUrl("https://example.test/?old=x",request.originalCode,selected);
+  const advice=parsePitLink(new URL(url).searchParams);assert.ok(advice&&advice.kind==="drive");
+  assert.deepEqual(advice.mark,selected);
+  const marker=locatePitMark(advice.original,advice.mark);
+  const reference=reconstructRun(mode,advice.original.inputs,"normal",selected.tick);
+  assert.equal(marker.x,reference.player.x);assert.equal(marker.y,reference.player.y);
+  const result=encodeGhostChallenge(mode,valid.time,valid.recordedInputs,"normal");
+  const incoming=parsePitLink(new URL(pitUrl("https://example.test/",request.originalCode,selected,result)).searchParams);
+  assert.ok(incoming&&incoming.kind==="result");
+  assert.ok(comparePitRuns(incoming.original,incoming.result).won);
+  assert.ok(comparePitRuns(incoming.original,incoming.result).distanceDelta>0);
+  for(const query of [`pit=${request.originalCode}&mark=zzzz.brake`,`pit=${request.originalCode}&mark=1.jump`,`pit=${request.originalCode}&mark=`,`pit=${request.originalCode}&mark=1.left&mark=2.right`,`pit=${request.originalCode}&result=${result}`,`pit=${result}`]){
+    assert.equal(parsePitLink(new URLSearchParams(query)),null,query);
+  }
+  const other=driveToWin(getLeagueMode(1)!);
+  assert.equal(parsePitLink(new URL(pitUrl("https://example.test/",request.originalCode,selected,encodeGhostChallenge(other.mode,other.time,other.recordedInputs))).searchParams),null);
 });

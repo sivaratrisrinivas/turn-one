@@ -44,6 +44,12 @@ import {createIncidentReview,incidentLesson,rememberReviewFrame,reviewDuration,r
 import { DEFAULT_RENDER_OPTIONS, QUALITY_DPR, type RenderOptions, type VisualQuality } from "@/game/circuitArt";
 import { TurnOneAudio } from "@/game/audio";
 import ChampionshipModal from "@/components/ChampionshipModal";
+import LeagueModal from "@/components/LeagueModal";
+import SecondChanceModal from "@/components/SecondChanceModal";
+import PitWallModal from "@/components/PitWallModal";
+import {canEnterLeague,getLeagueMode,leagueWin,LEAGUE_CHAPTERS,loadLeagueProgress,saveLeagueProgress,type LeagueProgress} from "@/game/league";
+import {makeDrill,reconstructRun,type PracticeDrill} from "@/game/practiceLab";
+import {parsePitLink,pitRequest,type PitLink} from "@/game/pitWall";
 import SwarmReplayModal from "@/components/SwarmReplayModal";
 import type {
   AttemptRecord,
@@ -96,6 +102,11 @@ export default function TurnOneGame() {
 
   const [showTourModal, setShowTourModal] = useState<boolean>(false);
   const [showSwarmModal, setShowSwarmModal] = useState<boolean>(false);
+  const [showLeague,setShowLeague]=useState(false);
+  const [leagueProgress,setLeagueProgress]=useState<LeagueProgress>({});
+  const [drill,setDrill]=useState<PracticeDrill|null>(null);
+  const [pitPanel,setPitPanel]=useState<{link:PitLink;invite:boolean}|null>(null);
+  const [experimentError,setExperimentError]=useState<string|null>(null);
   const [muted, setMuted] = useState<boolean>(false);
   const [visualQuality, setVisualQuality] = useState<VisualQuality>("high");
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -172,6 +183,7 @@ export default function TurnOneGame() {
   const totalMedals = useMemo(() => countTotalMedals(championship), [championship]);
   const isGauntlet = mode.kind === "gauntlet";
   const isFreePractice = mode.kind === "free-practice";
+  const leagueChapter=mode.kind==="league"?LEAGUE_CHAPTERS[mode.chapter]:null;
 
   const clearGantryTimers = useCallback(() => {
     for (const id of gantryTimersRef.current) {
@@ -238,9 +250,16 @@ export default function TurnOneGame() {
     if (typeof window === "undefined") return;
     setChampionship(loadChampionshipProgress());
     setGauntletBest(loadGauntletBest());
+    setLeagueProgress(loadLeagueProgress());
 
     try {
       const params = new URLSearchParams(window.location.search);
+      if(params.has("pit")){
+        const link=parsePitLink(params);
+        if(link)setPitPanel({link,invite:false});
+        else setExperimentError("This Pit Wall link is incomplete or invalid.");
+        return;
+      }
       const rawGhost = params.get("ghost");
       if (!rawGhost) return;
       const decoded = decodeGhostChallenge(rawGhost);
@@ -288,6 +307,18 @@ export default function TurnOneGame() {
     const loaded = mode.kind === "gauntlet" ? createEmptySession(mode) : loadSession(mode);
     sessionRef.current = loaded;
     setSession(loaded);
+    // Repair a progress write interrupted after an actual won session was stored.
+    if(mode.kind==="league" && loaded.won){
+      const win=loaded.attempts.find(a=>a.won&&a.rleInputs);
+      const inputs=win?.rleInputs?decodeInputStream(win.rleInputs):null;
+      if(win&&inputs){
+        const proof=reconstructRun(mode,inputs,win.launchQuality??"normal");
+        if(proof.status==="finished"&&proof.position===1&&Math.abs(proof.time-win.time)<.001){
+          const progress=leagueWin(loadLeagueProgress(),mode.chapter,win.attemptNumber,proof.time);
+          setLeagueProgress(progress);saveLeagueProgress(progress);
+        }
+      }
+    }
     rebuildSessionVisuals(mode, loaded);
     const fresh = createSimulation(mode);
     simRef.current = fresh;
@@ -295,6 +326,7 @@ export default function TurnOneGame() {
     setCopiedCard(false);
     setCopiedLink(false);
     setShowSwarmModal(false);
+    setDrill(null);
     syncHudFromSim(fresh);
   }, [clearGantryTimers, endReview, mode, rebuildSessionVisuals, syncHudFromSim]);
 
@@ -329,6 +361,8 @@ export default function TurnOneGame() {
     (nextMode: GameMode) => {
       clearChallenger();
       setShowTourModal(false);
+      setShowLeague(false);
+      setExperimentError(null);
       setMode(nextMode);
     },
     [clearChallenger]
@@ -346,7 +380,7 @@ export default function TurnOneGame() {
 
       const sim = createSimulation(mode, quality);
       sim.status = "running";
-      if(mode.kind==="daily"||mode.kind==="practice"){
+      if(mode.kind==="daily"||mode.kind==="practice"||mode.kind==="league"){
         const current=sessionRef.current;
         const pendingAttempt={attemptNumber:(current.attempts.at(-1)?.attemptNumber??0)+1,launchQuality:quality};
         const reserved={...current,pendingAttempt};
@@ -522,6 +556,10 @@ export default function TurnOneGame() {
       saveSession(mode, nextSession);
       rebuildSessionVisuals(mode, nextSession);
 
+      if(won && mode.kind==="league"){
+        const progress=leagueWin(loadLeagueProgress(),mode.chapter,attemptNum,sim.time);
+        setLeagueProgress(progress);saveLeagueProgress(progress);
+      }
       if (won && (mode.kind==="practice" || (mode.kind==="daily" && mode.route==="classic"))) {
         const updatedChamp = recordChampionshipWin(
           mode.trackId,
@@ -537,7 +575,7 @@ export default function TurnOneGame() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showTourModal || showSwarmModal || e.target instanceof HTMLSelectElement) return;
+      if (showTourModal || showSwarmModal || showLeague || drill || pitPanel || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key)) {
         e.preventDefault();
       }
@@ -581,7 +619,7 @@ export default function TurnOneGame() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [endReview, handleLaunchReaction, showSwarmModal, showTourModal, startGantrySequence]);
+  }, [endReview, handleLaunchReaction, showSwarmModal, showTourModal, showLeague, drill, pitPanel, startGantrySequence]);
 
   useEffect(() => {
     let rafId = 0;
@@ -776,6 +814,37 @@ export default function TurnOneGame() {
     );
   }, [mode, winningAttempt]);
 
+  const failedAttempt=[...session.attempts].reverse().find(a=>!a.won&&a.rleInputs);
+  const drillAttempt=[...session.attempts].reverse().find(a=>!a.won&&a.rleInputs&&a.crashScar);
+  const openDrill=()=>{
+    if(!drillAttempt)return;
+    const next=makeDrill(mode,drillAttempt);
+    if(!next){setExperimentError("This run has no replayable physical crash.");return;}
+    endReview();inputRef.current={left:false,right:false,brake:false};
+    setExperimentError(null);setDrill(next);
+  };
+  const openPit=()=>{
+    if(!failedAttempt)return;
+    const link=pitRequest(mode,failedAttempt);
+    if(!link){setExperimentError("Couldn't open that failed run. Try another recorded crash.");return;}
+    endReview();inputRef.current={left:false,right:false,brake:false};
+    setExperimentError(null);setPitPanel({link,invite:true});
+  };
+  const closePit=()=>{
+    if(pitPanel&&!pitPanel.invite){
+      const url=new URL(window.location.href);
+      for(const key of ["pit","mark","result"])url.searchParams.delete(key);
+      window.history.replaceState({}, "", url);
+    }
+    setPitPanel(null);
+  };
+  const enterLeague=(index:number)=>{
+    if(!canEnterLeague(leagueProgress,index))return;
+    const next=getLeagueMode(index);
+    if(next)switchMode(next);
+  };
+  const nextLeagueChapter=mode.kind==="league"&&session.won&&canEnterLeague(leagueProgress,mode.chapter+1)?mode.chapter+1:null;
+
   const attemptsUsed = session.attempts.at(-1)?.attemptNumber ?? 0;
   const nextAttemptNumber = isFreePractice ? attemptsUsed + 1 : Math.min(MAX_ATTEMPTS, attemptsUsed + 1);
   const attemptsLeft = Math.max(0,MAX_ATTEMPTS-attemptsUsed);
@@ -886,7 +955,7 @@ export default function TurnOneGame() {
         <div
           data-testid="hud-controls"
           className={`flex max-w-full flex-wrap items-center gap-2 sm:gap-3 transition-opacity duration-200 ${
-            isDriving ? "hidden" : "opacity-100"
+            isDriving || gantryPhase!=="idle" ? "hidden" : "opacity-100"
           }`}
         >
           <nav aria-label="Track modes" className="flex max-w-full flex-wrap items-center gap-1 font-mono">
@@ -901,6 +970,9 @@ export default function TurnOneGame() {
             >
               DAILY
             </button>
+
+            <button type="button" data-testid="league-btn" onClick={()=>setShowLeague(true)}
+              className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest ${mode.kind==="league"?"border-[#FFB020] bg-[#FFB020]/20 text-[#FFB020]":"border-white/10 bg-[#141820] text-slate-200"}`}>LEAGUE</button>
 
             <button
               type="button"
@@ -1066,13 +1138,14 @@ export default function TurnOneGame() {
               </div>
 
               <h2 className="mt-3 text-2xl font-bold tracking-tight text-white">
-                {isGauntlet ? "Endless Night Gauntlet" : track.name}
+                {isGauntlet ? "Endless Night Gauntlet" : leagueChapter ? leagueChapter.title : track.name}
               </h2>
               <p className="mt-1 text-sm text-slate-400">
                 {isGauntlet
                   ? "Chain all 12 night circuits non-stop at escalating pace. Clear 3 clean sectors to repair +1 chassis life."
-                  : track.subtitle}
+                  : leagueChapter ? `${track.name} · ${leagueChapter.rival}` : track.subtitle}
               </p>
+              {leagueChapter&&<div data-testid="league-lesson" className="mt-2 rounded border border-cyan-400/25 bg-cyan-500/5 p-2 text-xs leading-relaxed text-cyan-100"><span className="font-mono font-bold text-cyan-300">RIVAL BRIEF · {leagueChapter.rival}</span><p className="mt-1">{leagueChapter.lesson}</p></div>}
               {!isGauntlet && (
                 <div data-testid="race-objective" className="mt-3 rounded border border-[#FFB020]/25 bg-[#FFB020]/8 p-3">
                   <p className="text-lg font-extrabold leading-tight text-white">Start last. Finish first.</p>
@@ -1180,6 +1253,10 @@ export default function TurnOneGame() {
                 >
                   {isFreePractice?"TRY AGAIN":`TRY ${nextAttemptNumber}/6`} · SPACE
                 </button>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-2">
+                {drillAttempt&&<button type="button" data-testid="second-chance-btn" onClick={openDrill} className="flex-1 rounded border border-[#FFB020]/45 bg-[#FFB020]/10 px-2 py-2 text-xs font-bold text-[#FFB020]">↶ SECOND CHANCE</button>}
+                {failedAttempt&&<button type="button" data-testid="pit-wall-btn" onClick={openPit} className="flex-1 rounded border border-cyan-400/35 bg-cyan-500/10 px-2 py-2 text-xs font-bold text-cyan-200">ASK A FRIEND · PIT WALL</button>}
               </div>
             </div>
           </div>
@@ -1307,6 +1384,11 @@ export default function TurnOneGame() {
                 )}
               </div>
 
+              {mode.kind==="league" && session.won && <p className="mt-2 text-sm text-emerald-300" data-testid="league-win">{nextLeagueChapter!==null?`${LEAGUE_CHAPTERS[nextLeagueChapter].title} unlocked!`: mode.chapter===LEAGUE_CHAPTERS.length-1 && leagueProgress[mode.chapter] ? "You beat the Night Final. Rival League complete!" : "First place! Finish earlier chapters to progress in the league."}</p>}
+              {mode.kind==="league"&&<div className="mt-3 flex gap-2">
+                {nextLeagueChapter!==null?<button data-testid="next-league-chapter" onClick={()=>enterLeague(nextLeagueChapter)} className="flex-1 rounded bg-[#ff5500] px-3 py-3 text-sm font-bold text-[#0B0D10]">NEXT RIVAL →</button>:<button data-testid="retry-league-session" onClick={resetPracticeSession} className="flex-1 rounded bg-[#ff5500] px-3 py-3 text-sm font-bold text-[#0B0D10]">{session.won?"REPLAY CHAPTER":"NEW LEAGUE SESSION"}</button>}
+                <button onClick={()=>setShowLeague(true)} className="rounded border border-white/15 px-3 text-xs font-bold text-slate-200">LEAGUE</button>
+              </div>}
               {!session.won && <p className="mt-2 text-sm text-slate-300">Best position: {Math.min(16,...session.attempts.map(a=>a.position))}/16. You can still practice without using daily tries.</p>}
               {winningAttempt && (
                 <div
@@ -1347,6 +1429,10 @@ export default function TurnOneGame() {
                 </button>
               )}
 
+              {(drillAttempt||failedAttempt)&&<div className="mt-2 flex gap-2">
+                {drillAttempt&&<button type="button" data-testid="second-chance-btn" onClick={openDrill} className="flex-1 rounded border border-[#FFB020]/50 bg-[#FFB020]/10 p-2 text-xs font-bold text-[#FFB020]">SECOND CHANCE</button>}
+                {failedAttempt&&<button type="button" data-testid="pit-wall-btn" onClick={openPit} className="flex-1 rounded border border-cyan-400/40 bg-cyan-500/10 p-2 text-xs font-bold text-cyan-200">PIT WALL</button>}
+              </div>}
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1388,6 +1474,11 @@ export default function TurnOneGame() {
           </div>
         )}
       </div>
+
+      {showLeague&&<LeagueModal progress={leagueProgress} onSelect={enterLeague} onClose={()=>setShowLeague(false)}/>}
+      {drill&&<SecondChanceModal drill={drill} options={{quality:visualQuality,reducedMotion}} onClose={()=>setDrill(null)}/>}
+      {pitPanel&&<PitWallModal link={pitPanel.link} invite={pitPanel.invite} options={{quality:visualQuality,reducedMotion}} onClose={closePit}/>}
+      {experimentError&&<div role="alert" className="absolute inset-x-0 bottom-24 z-40 flex justify-center px-3"><div className="flex items-center gap-2 rounded bg-[#15202a] p-3 text-sm text-slate-200">{experimentError}<button onClick={()=>setExperimentError(null)} className="p-1 text-white">✕</button></div></div>}
 
       {/* 12-Circuit Championship Modal */}
       {showTourModal && (
