@@ -41,7 +41,7 @@ import { hashString } from "@/game/prng";
 import { renderSimulation } from "@/game/renderer";
 import { readText, writeText } from "@/game/storage";
 import { blankInput, driveKey, PADDLES } from "@/game/controls";
-import { isArcadeMode, hasReactivePack } from "@/game/dailyRules";
+import { isArcadeMode, hasReactivePack, isTacticalMode } from "@/game/dailyRules";
 import { getTurnIndex, progressiveStage } from "@/game/raceStages";
 import {ARCADE_RETRIES} from "@/game/arcade";
 import {createIncidentReview,incidentLesson,rememberReviewFrame,reviewDuration,reviewFrame,type IncidentReview} from "@/game/incidentReview";
@@ -70,11 +70,13 @@ import type {
 } from "@/game/types";
 
 function snapshot(sim: SimState) {
+  const hunter=sim.arcade?.kind==="tactical"?sim.arcade.hunter:null;
   return {
     status: sim.status, position: sim.position, time: sim.time,
     progress: Math.max(0, Math.min(1, sim.player.s / sim.track.finishS)),
     crash: sim.crash, gauntlet: sim.gauntlet ? {...sim.gauntlet} : null,
     retriesLeft: sim.arcade?.retriesLeft ?? null,
+    hunter: hunter && {id:hunter.id,gap:Math.round(hunter.s-sim.player.s)},
   };
 }
 type Gantry = { kind: "idle" } | { kind: "counting"; lit: number } | { kind: "go"; since: number };
@@ -837,6 +839,7 @@ export default function TurnOneGame() {
         </div> : <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
           <Metric label={isArcade ? "REACH FINISH" : "FINISH FIRST"} bordered={false}>
             <span data-testid="hud-position" className={`text-sm font-bold ${hud.position===1 ? "text-emerald-400" : "text-white"}`}>POSITION {hud.position}/16</span>
+            {hud.hunter&&<span data-testid="hud-hunter" className="text-[10px] font-bold text-amber-300">HUNTER #{hud.hunter.id} · {Math.abs(hud.hunter.gap)}m {hud.hunter.gap>0?"AHEAD":"BEHIND"}</span>}
           </Metric>
           <Metric label={isArcade ? "RETRIES" : isFreePractice ? "PRACTICE" : "ATTEMPTS"}>
             <span data-testid="hud-attempts" className="text-sm font-bold text-[#FFB020]">{attemptText}</span>
@@ -898,7 +901,7 @@ export default function TurnOneGame() {
             <p className="text-lg font-extrabold text-white">{isArcade ? "Reach the finish. Race the pack." : "Start last. Finish first."}</p>
             <p className="mt-1 text-sm text-amber-100">{isArcade ? "3 automatic retries." : isFreePractice ? "Unlimited tries." : `${attemptsLeft} of 6 tries left for the whole race.`} {turnCount>1 ? `${turnCount} linked turns.` : "One short corner."}</p>
             <p className="mt-1 text-xs text-slate-300">{isArcade ? "Crash? Recover on the road and keep going. A fourth crash ends the race." : isFreePractice ? "Every crash leaves a clue. Practice never spends daily tries." : "A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
-            {hasReactivePack(mode) && <p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">{stage ? "Three levels: light traffic, defending rivals, then tighter turns. Your retries carry through." : "Rivals defend the side you approach. Watch their arrows, then take the open line."}</p>}
+            {hasReactivePack(mode) && <p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">{isTacticalMode(mode) ? "Watch moving gaps in traffic; brake to time the opening. When you take first, a rival hunts you. Three retries across all levels." : stage ? "Three levels: light traffic, defending rivals, then tighter turns. Your retries carry through." : "Rivals defend the side you approach. Watch their arrows, then take the open line."}</p>}
           </div>
           <TrackBadges track={track}/>
         </>}

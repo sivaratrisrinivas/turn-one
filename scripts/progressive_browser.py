@@ -10,6 +10,12 @@ fixture=json.loads(subprocess.check_output(["node","scripts/progressive_fixture.
 CLOCK="""
 (() => {
   const native=window.requestAnimationFrame.bind(window);
+  const fillText=CanvasRenderingContext2D.prototype.fillText;
+  window.__canvasCues=[];
+  CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+    if(typeof text==="string"&&(text.startsWith("GAP ")||text==="HUNTER"))window.__canvasCues.push(text);
+    return fillText.call(this,text,...args);
+  };
   let manual=false, seq=0, time=performance.now(), pending=new Map(), held=0;
   window.requestAnimationFrame=cb=>{
     const id=++seq;pending.set(id,cb);
@@ -27,6 +33,7 @@ CLOCK="""
         }
       }
       held=bits;time+=1000/60+0.000001;
+      window.__canvasCues=[];
       const callbacks=[...pending.values()];pending.clear();callbacks.forEach(cb=>cb(time));
       if(i%30===29)await new Promise(r=>setTimeout(r,0));
     }
@@ -70,6 +77,29 @@ with sync_playwright() as p:
     wet=start(fixture["wet"])
     wet.evaluate("inputs=>window.__drive(inputs)",fixture["wet"]["inputs"])
     wet.screenshot(path=str(OUT/"wet.png"))
+    duel=start(fixture["duel"])
+    cursor=0
+    for title,tick,position,cue in [
+        ("hunter-first",3290,1,"HUNTER"),
+        ("hunter-leads",3330,2,"HUNTER"),
+        ("gap-narrow",3558,2,"GAP NARROW"),
+        ("gap-open",3626,2,"GAP OPEN"),
+        ("hunter-repassed",3705,1,"HUNTER"),
+    ]:
+        duel.evaluate("inputs=>window.__drive(inputs)",fixture["duel"]["inputs"][cursor:tick])
+        cursor=tick
+        expect(duel.get_by_test_id("hud-position")).to_contain_text(f"POSITION {position}/16")
+        expect(duel.get_by_test_id("hud-hunter")).to_contain_text("HUNTER #1")
+        expect(duel.get_by_test_id("hud-attempts")).to_have_text("3 LEFT")
+        assert duel.get_by_test_id("summary-modal").count()==0
+        assert duel.get_by_test_id("forensic-banner").count()==0
+        assert cue in duel.evaluate("window.__canvasCues"),(title,duel.evaluate("window.__canvasCues"))
+        duel.screenshot(path=str(OUT/f"{title}.png"),animations="disabled")
+    duel.evaluate("inputs=>window.__drive(inputs)",fixture["duel"]["inputs"][cursor:]+[0]*6)
+    expect(duel.get_by_test_id("summary-modal")).to_contain_text("Finished P1")
+    expect(duel.get_by_test_id("arcade-result-detail")).to_contain_text("3/3 retries left")
+    expect(duel.get_by_test_id("share-card-preview")).to_contain_text(f"{fixture['duel']['time']:.2f}s")
+    duel.screenshot(path=str(OUT/"duel-finish.png"))
     assert not errors,errors
-    print(json.dumps({"three_levels_in_actual_production_ui":True,"same_retry_budget":True,"finished_time":fixture["time"],"no_mid_race_interruptions":True,"page_errors":errors}))
+    print(json.dumps({"three_levels_in_actual_production_ui":True,"same_retry_budget":True,"finished_time":fixture["time"],"no_mid_race_interruptions":True,"moving_gap_canvas_cues":True,"hunter_lead_changed_and_reclaimed":True,"page_errors":errors}))
     browser.close()

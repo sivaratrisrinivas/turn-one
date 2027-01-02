@@ -12,7 +12,7 @@ test("progressive daily: 48 seeds, all 12 circuits, escalating traffic, no early
   const seen = new Set<string>();
   for(let i=0;i<48;i++){
     const date=new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10);
-    const mode=getDailyMode(date), win=driveToWin(mode), sim=createSimulation(mode);
+    const mode=getDailyMode(date,"progressive"), win=driveToWin(mode), sim=createSimulation(mode);
     assert.equal(mode.route,"progressive");
     assert.equal(win.status,"finished",date);assert.equal(win.position,1,date);
     assert.equal(win.arcade?.retriesLeft,3,date);
@@ -51,7 +51,7 @@ test("progressive daily: 48 seeds, all 12 circuits, escalating traffic, no early
 });
 
 test("one early crash does not reset retries at later stages",()=>{
-  const sim=createSimulation(getDailyMode("2027-01-02"));
+  const sim=createSimulation(getDailyMode("2027-01-02","progressive"));
   assert.ok(sim.arcade);
   while(sim.arcade.retriesLeft===3&&sim.tick<300)stepSimulation(sim,{left:true,right:false,brake:false});
   assert.equal(sim.arcade.retriesLeft,2);
@@ -65,7 +65,7 @@ test("one early crash does not reset retries at later stages",()=>{
 test("progressive course geometry has no nonlocal road overlap on all 12 tracks",()=>{
   const tracks=new Set<string>();
   for(let i=0;i<48;i++){
-    const track=getModeTrack(getDailyMode(new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10)));
+    const track=getModeTrack(getDailyMode(new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10),"progressive"));
     if(tracks.has(track.id))continue;
     tracks.add(track.id);
     const samples=track.samples.filter((_,n)=>n%12===0);
@@ -102,7 +102,7 @@ test("local persistence parses unknown data, preserves pending tries and valid l
 });
 
 test("slow driver still has traffic throughout the progressive race",()=>{
-  const mode=getDailyMode("2027-01-02"),run=driveToWin(mode,"normal",30),sim=createSimulation(mode);
+  const mode=getDailyMode("2027-01-02","progressive"),run=driveToWin(mode,"normal",30),sim=createSimulation(mode);
   assert.equal(run.status,"finished");
   assert.ok(sim.arcade);
   for(const input of run.recordedInputs){

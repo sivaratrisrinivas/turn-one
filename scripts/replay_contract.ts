@@ -19,7 +19,7 @@ function frame(s: SimState) {
 }
 export function legacyReplayContract() {
   const modes: GameMode[] = [
-    ...(["classic","three-turn","reactive","endurance","arcade"] as const).flatMap(route =>
+    ...(["classic","three-turn","reactive","endurance","arcade","progressive"] as const).flatMap(route =>
       ["2027-01-02","2027-01-08","2027-01-15"].map(date=>getDailyMode(date,route))),
     getPracticeMode("monaco-sainte-devote"), getFreePracticeMode("singapore-wet"), getGauntletMode(),
   ];

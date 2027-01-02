@@ -17,8 +17,8 @@ import type {
 import { createPrng, randRange } from "./prng.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
 import { LEAGUE_CHAPTERS, LEAGUE_RIVALS } from "./league.ts";
-import { ARCADE_TELL_TICKS, createArcadeRun, recoverArcadeImpact, updateArcadeTraffic } from "./arcade.ts";
-import { isArcadeMode, hasReactivePack } from "./dailyRules.ts";
+import { ARCADE_TELL_TICKS, createArcadeRun, recoverArcadeImpact, updateArcadeTraffic, updateHunter } from "./arcade.ts";
+import { isArcadeMode, hasReactivePack, isTacticalMode } from "./dailyRules.ts";
 import { smoothstep, waypointAt, type Waypoint } from "./waypoints.ts";
 import { progressiveStage } from "./raceStages.ts";
 import { reactToApproach } from "./reactivePack.ts";
@@ -505,7 +505,7 @@ export function createSimulation(
 }
 
 function createRaceRules(mode: GameMode, track: TrackDef): RaceRules {
-  if (isArcadeMode(mode)) return {runKind:"arcade", gauntlet:null, arcade:createArcadeRun()};
+  if (isArcadeMode(mode)) return {runKind:"arcade", gauntlet:null, arcade:createArcadeRun(isTacticalMode(mode))};
   if (mode.kind !== "gauntlet") return {runKind:"ranked", gauntlet:null, arcade:null};
   return {runKind:"gauntlet", arcade:null, gauntlet: {
     sector: 1, sectorsCleared: 0,
@@ -659,8 +659,11 @@ export function stepSimulation(state: SimState, input: InputState): void {
   }
   if (hasReactivePack(state.mode)) {
     const defend = progressiveStage(state.mode, track, player.s)?.defend ?? true;
-    reactToApproach(track, player, state.aiCars, state.tick, state.packMoves, arcade ? ARCADE_TELL_TICKS : undefined, defend);
+    const hunterId = arcade?.kind==="tactical" ? arcade.hunter?.id : undefined;
+    const pack = hunterId === undefined ? state.aiCars : state.aiCars.filter(car=>car.id!==hunterId);
+    reactToApproach(track, player, pack, state.tick, state.packMoves, arcade ? ARCADE_TELL_TICKS : undefined, defend);
   }
+  updateHunter(state,DT);
   for (const car of state.aiCars) if (car.s > player.s) carsAhead += 1;
   if(arcade)updateArcadeTraffic(state,DT);
 
