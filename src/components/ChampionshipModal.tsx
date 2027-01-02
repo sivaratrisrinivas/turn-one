@@ -2,7 +2,8 @@
 
 import React from "react";
 import { CHAMPIONSHIP_TRACK_IDS, getTrack } from "@/game/tracks";
-import { countTotalMedals } from "@/game/share";
+import { TrackBadges } from "./gameUi";
+import { EMPTY_MEDAL, countTotalMedals } from "@/game/share";
 import type { ChampionshipProgress, TrackId } from "@/game/types";
 
 interface Props {
@@ -72,13 +73,7 @@ export default function ChampionshipModal({
         <div className="grid grid-cols-1 gap-2.5 overflow-y-auto p-5 sm:grid-cols-2 lg:grid-cols-3">
           {CHAMPIONSHIP_TRACK_IDS.map((id) => {
             const t = getTrack(id);
-            const m = progress[id] ?? {
-              bronze: false,
-              silver: false,
-              gold: false,
-              bestTimeMs: null,
-              bestAttempts: null,
-            };
+            const m = progress[id] ?? EMPTY_MEDAL;
             const isSelected = !isDailyActive && activeTrackId === id;
 
             return (
@@ -100,30 +95,11 @@ export default function ChampionshipModal({
                     </span>
                     {/* 3 Hardware LED Medal Pips */}
                     <div className="flex items-center gap-1.5" aria-label="Medals earned">
-                      <span
-                        title="Bronze"
-                        className={`h-2 w-2 rounded-full ${
-                          m.bronze
-                            ? "bg-amber-600 shadow-[0_0_6px_rgba(217,119,6,0.8)]"
-                            : "bg-white/10"
-                        }`}
-                      />
-                      <span
-                        title="Silver"
-                        className={`h-2 w-2 rounded-full ${
-                          m.silver
-                            ? "bg-slate-200 shadow-[0_0_6px_rgba(226,232,240,0.8)]"
-                            : "bg-white/10"
-                        }`}
-                      />
-                      <span
-                        title="Gold"
-                        className={`h-2 w-2 rounded-full ${
-                          m.gold
-                            ? "bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.9)]"
-                            : "bg-white/10"
-                        }`}
-                      />
+                      {([
+                        {key:"bronze", title:"Bronze", color:"bg-amber-600"},
+                        {key:"silver", title:"Silver", color:"bg-slate-200"},
+                        {key:"gold", title:"Gold", color:"bg-yellow-400"},
+                      ] as const).map(medal => <span key={medal.key} title={medal.title} className={`h-2 w-2 rounded-full ${m[medal.key] ? medal.color : "bg-white/10"}`}/>)}
                     </div>
                   </div>
 
@@ -135,28 +111,7 @@ export default function ChampionshipModal({
 
                 {/* Condition Badges & Par/Best */}
                 <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 font-mono text-[9px] tracking-wider">
-                  <div className="flex flex-wrap gap-1">
-                    {t.isWet && (
-                      <span className="rounded border border-sky-400/40 bg-sky-500/15 px-1.5 py-0.5 text-sky-300">
-                        WET
-                      </span>
-                    )}
-                    {t.streetWalls && (
-                      <span className="rounded border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
-                        WALLS
-                      </span>
-                    )}
-                    {t.oilPatch && (
-                      <span className="rounded border border-violet-400/40 bg-violet-500/15 px-1.5 py-0.5 text-violet-300">
-                        OIL
-                      </span>
-                    )}
-                    {t.hasChainReaction && (
-                      <span className="rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
-                        INCIDENT
-                      </span>
-                    )}
-                  </div>
+                  <TrackBadges track={t} compact/>
                   <span className="shrink-0 text-slate-400">
                     {m.bestTimeMs !== null
                       ? `BEST ${(m.bestTimeMs / 1000).toFixed(2)}s`

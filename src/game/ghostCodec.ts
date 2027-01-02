@@ -1,3 +1,4 @@
+import { DAILY_RULES, dailyRouteForVersion } from "./dailyRules.ts";
 import {getLeagueMode} from "./league.ts";
 import type { GameMode, InputState, LaunchQuality, TrackId } from "./types.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getDailyMode, getFreePracticeMode, getPracticeMode } from "./tracks.ts";
@@ -8,7 +9,6 @@ const CODEC_V3 = 3;
 const CODEC_V4 = 4;
 const CODEC_V5 = 5;
 const CODEC_V6 = 6;
-const CODEC_V7 = 7;
 const DATE_EPOCH_UTC = Date.UTC(2020, 0, 1);
 const LEGACY_MAX_TICKS = 1200;
 const SHORT_MAX_TICKS = 3600;
@@ -25,12 +25,7 @@ const LAUNCH_TO_CODE: Record<LaunchQuality, number> = {
 const CODE_TO_LAUNCH: LaunchQuality[] = ["normal", "perfect", "bog"];
 
 export function packInput(input: InputState): number {
-  let bits = 0;
-  if (input.left) bits |= 1;
-  if (input.right) bits |= 2;
-  if (input.brake) bits |= 4;
-  if (input.throttle) bits |= 8;
-  return bits;
+  return Number(input.left) | (Number(input.right)<<1) | (Number(input.brake)<<2) | (Number(Boolean(input.throttle))<<3);
 }
 
 export function unpackInput(bits: number): InputState {
@@ -43,34 +38,15 @@ export function unpackInput(bits: number): InputState {
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const b64 =
-    typeof btoa === "function"
-      ? btoa(binary)
-      : Buffer.from(bytes).toString("base64");
-  return b64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
 }
 
 function base64UrlToBytes(str: string): Uint8Array | null {
-  if (!str || str.length > 16032 || !/^[A-Za-z0-9_-]+$/.test(str)) {
-    return null;
-  }
-  const padLen = (4 - (str.length % 4)) % 4;
-  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
-  try {
-    if (typeof atob === "function") {
-      const bin = atob(b64);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
-    }
-    return new Uint8Array(Buffer.from(b64, "base64"));
-  } catch {
-    return null;
-  }
+  if (!str || str.length > 16032 || !/^[A-Za-z0-9_-]+$/.test(str)) return null;
+  const padLen = (4 - str.length%4)%4;
+  const b64 = str.replaceAll("-","+").replaceAll("_","/") + "=".repeat(padLen);
+  try { return Uint8Array.from(atob(b64), char => char.charCodeAt(0)); }
+  catch { return null; }
 }
 
 export function rleEncodeInputs(inputs: number[]): Uint8Array {
@@ -123,11 +99,7 @@ function dateStrToDays(dateStr: string): number {
 }
 
 function daysToDateStr(days: number): string {
-  const d = new Date(DATE_EPOCH_UTC + days * 86400000);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return new Date(DATE_EPOCH_UTC + days*86400000).toISOString().slice(0,10);
 }
 
 export interface DecodedGhostChallenge {
@@ -143,8 +115,8 @@ export function encodeGhostChallenge(
   inputs: number[],
   launchQuality: LaunchQuality = "normal"
 ): string {
-  const arcade=mode.kind==="daily"&&mode.route==="arcade";
-  const long=arcade||(mode.kind==="daily"&&mode.route==="endurance");
+  const version = mode.kind === "daily" ? DAILY_RULES[mode.route].version : mode.kind === "league" ? CODEC_V4 : mode.kind === "free-practice" ? CODEC_V3 : CODEC_V2;
+  const long = version >= CODEC_V6;
   const clippedInputs = inputs.slice(0,long?MAX_TICKS:SHORT_MAX_TICKS);
   const rle = rleEncodeInputs(clippedInputs);
   const raw = new Uint8Array(Math.ceil(clippedInputs.length/2));
@@ -155,7 +127,6 @@ export function encodeGhostChallenge(
   const trackIdx = Math.max(0, CHAMPIONSHIP_TRACK_IDS.indexOf(mode.trackId));
   const launchCode = LAUNCH_TO_CODE[launchQuality] ?? 0;
   // Byte 1: bit 0 = isPractice, bits 1..4 = trackIdx (0..15), bits 5..6 = launchCode (0..2)
-  const isNew = mode.kind === "free-practice" || (mode.kind === "daily" && mode.route === "three-turn");
   const flags = (isPractice ? 1 : 0) | ((trackIdx & 0x0f) << 1) | ((launchCode & 0x03) << 5) | (mode.kind === "free-practice" || packed ? 0x80 : 0);
   const finishMs = Math.max(0, Math.min(long?0xffffff:65535, Math.round(finishTimeSeconds * 1000)));
   const totalTicks = clippedInputs.length;
@@ -164,7 +135,7 @@ export function encodeGhostChallenge(
   const buf = new Uint8Array(headerLen + data.length);
   let offset = 0;
 
-  buf[offset++] = arcade?CODEC_V7:long ? CODEC_V6 : mode.kind==="daily" && mode.route==="reactive" ? CODEC_V5 : mode.kind==="league" ? CODEC_V4 : isNew ? CODEC_V3 : CODEC_V2;
+  buf[offset++] = version;
   buf[offset++] = flags;
   if(long)buf[offset++]=(finishMs>>16)&255;
   buf[offset++] = (finishMs >> 8) & 0xff;
@@ -190,7 +161,8 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   let offset = 0;
   const version = bytes[offset++];
-  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3 && version !== CODEC_V4 && version !== CODEC_V5 && version !== CODEC_V6 && version !== CODEC_V7) return null;
+  const route = dailyRouteForVersion(version);
+  if (!route && version !== CODEC_V4) return null;
 
   const flags = bytes[offset++];
   const isPractice = (flags & 1) === 1;
@@ -230,7 +202,8 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
     if (bytes.length < 9) return null;
     const days = (bytes[offset++] << 8) | bytes[offset++];
     const dateStr = daysToDateStr(days);
-    mode = getDailyMode(dateStr,version===CODEC_V7?"arcade":version===CODEC_V6?"endurance":version===CODEC_V5?"reactive":version===CODEC_V3?"three-turn":"classic");
+    if (!route) return null;
+    mode = getDailyMode(dateStr, route);
     if ((version===CODEC_V3 || version===CODEC_V5 || version>=CODEC_V6) && mode.trackId!==trackId) return null;
   }
 
@@ -240,7 +213,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
   const rleSlice = bytes.subarray(offset);
   let inputs:number[]|null;
   if(version>=CODEC_V6&&(flags&0x80)){
-    if(rleSlice.length!==Math.ceil(totalTicks/2)||(totalTicks%2 && (rleSlice.at(-1)!&0xf0)))return null;
+    if(rleSlice.length!==Math.ceil(totalTicks/2)||(totalTicks%2 && ((rleSlice.at(-1)??0)&0xf0)))return null;
     inputs=Array.from({length:totalTicks},(_,i)=>(rleSlice[i>>1]>>((i&1)*4))&15);
   }else inputs=rleDecodeInputs(rleSlice,totalTicks);
   if (!inputs) return null;

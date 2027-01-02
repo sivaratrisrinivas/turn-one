@@ -2,13 +2,28 @@ import type {
   Archetype,
   ChalkArrow,
   CrashScar,
+  CrashInfo,
   GhostReplay,
   SimState,
-  TrackDef,
 } from "./types.ts";
 import { drawCircuit, arcadeGround, DEFAULT_RENDER_OPTIONS, type RenderOptions } from "./circuitArt.ts";
 import { RECOVERY_SECONDS,IMPACT_TINT_SECONDS } from "./arcade.ts";
 import { drawCarBody, drawCarLights, drawContactShadow } from "./carArt.ts";
+
+function circle(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+}
+
+function line(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number): void {
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+}
+
+function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, color: string): void {
+  ctx.font = `bold ${size}px monospace`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = color;
+  ctx.fillText(text,x,y);
+}
 
 const PX_PER_METER = 13;
 
@@ -64,10 +79,7 @@ function drawCrashScars(ctx: CanvasRenderingContext2D, scars: CrashScar[]): void
     ctx.strokeRect(1.15, -2.05, 2.25, 1.45);
 
     ctx.fillStyle = "#ffb020";
-    ctx.font = "bold 0.98px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`X${scar.attemptNumber}`, 2.28, -1.3);
+    label(ctx, `X${scar.attemptNumber}`, 2.28, -1.3, .98, "#ffb020");
     ctx.restore();
   }
   ctx.restore();
@@ -95,17 +107,11 @@ function drawTelemetryVectors(
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    if (arrow.archetype === "early-braker") {
-      ctx.setLineDash([0.9, 0.9]);
-    } else if (arrow.archetype === "inside-divebomber") {
-      ctx.setLineDash([1.6, 0.75]);
-    } else if (arrow.archetype === "late-apex-weaver") {
-      ctx.setLineDash([1.4, 0.8]);
-    } else if (arrow.archetype === "spinout-hazard") {
-      ctx.setLineDash([0.5, 0.85]);
-    } else {
-      ctx.setLineDash([2.0, 1.8]);
-    }
+    const dash: Record<Archetype, number[]> = {
+      "early-braker":[.9,.9], "inside-divebomber":[1.6,.75], "late-apex-weaver":[1.4,.8],
+      "spinout-hazard":[.5,.85], "clean-leader":[2,1.8],
+    };
+    ctx.setLineDash(dash[arrow.archetype]);
 
     ctx.beginPath();
     visiblePts.forEach((p, idx) => {
@@ -174,8 +180,7 @@ function drawTelemetryVectors(
       ctx.translate(mid.x, mid.y);
       ctx.setLineDash([0.55, 0.55]);
       ctx.lineWidth = 0.3;
-      ctx.beginPath();
-      ctx.arc(0, 0, 1.9, 0, Math.PI * 2);
+      circle(ctx, 0, 0, 1.9);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.restore();
@@ -186,11 +191,7 @@ function drawTelemetryVectors(
     ctx.save();
     ctx.translate(first.x, first.y);
     ctx.globalAlpha = 0.9;
-    ctx.font = "bold 1.15px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = color;
-    ctx.fillText(arrow.label, 0, -1.65);
+    label(ctx, arrow.label, 0,-1.65,1.15,color);
     ctx.restore();
   }
   ctx.restore();
@@ -298,17 +299,9 @@ function drawGhostCar(
     ctx.lineWidth = 0.14;
     ctx.fillRect(-2.45, -3.15, 4.9, 1.55);
     ctx.strokeRect(-2.45, -3.15, 4.9, 1.55);
-    ctx.font = "bold 1.0px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = gapSec >= 0 ? "#34D399" : "#22D3EE";
-    ctx.fillText(deltaLabel, 0, -2.35);
+    label(ctx, deltaLabel, 0,-2.35,1,gapSec >= 0 ? "#34D399" : "#22D3EE");
   } else {
-    ctx.font = "bold 1.05px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "#6ee7b7";
-    ctx.fillText(ghost.label, 0, -1.85);
+    label(ctx, ghost.label, 0,-1.85,1.05,"#6ee7b7");
   }
 
   ctx.restore();
@@ -319,15 +312,13 @@ function drawSculptedCar(
   x: number,
   y: number,
   heading: number,
-  bodyColor: string,
-  accentColor: string,
   label: string,
   isBraking: boolean,
   isPlayer: boolean,
   isSpinning: boolean,
   archetype: Archetype | "player" | "traffic",
   boostActive: boolean = false,
-  light: number = 0
+  wet = false
 ): void {
   ctx.save();
   ctx.translate(x, y);
@@ -335,8 +326,7 @@ function drawSculptedCar(
   if (isSpinning) {
     ctx.save();
     ctx.fillStyle = "rgba(255, 176, 32, 0.18)";
-    ctx.beginPath();
-    ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+    circle(ctx, 0, 0, 2.8);
     ctx.fill();
     ctx.restore();
   }
@@ -360,7 +350,7 @@ function drawSculptedCar(
     ctx.restore();
   }
 
-  drawCarBody(ctx, bodyColor, accentColor, archetype, isBraking, boostActive, light);
+  drawCarBody(ctx, archetype, heading, isBraking, boostActive, wet);
   ctx.restore();
 
   // Crisp upright monospace car number
@@ -382,21 +372,22 @@ function drawSculptedCar(
   ctx.restore();
 }
 
+type RenderOverlay =
+  | {kind: "review"; impact: CrashInfo}
+  | {kind: "pit"; mark: import("./pitWall.ts").PitWorldMark}
+  | {kind: "replay"; watermark: {title: string; speedKmh: number; time: number; position: number}};
+
+interface RenderFrame {
+  options?: RenderOptions;
+  clues?: {unlockedS: number; path: {x: number; y: number; s: number}[]};
+  scars?: CrashScar[];
+  ghosts?: GhostReplay[];
+  overlay?: RenderOverlay;
+}
+
 export function renderSimulation(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  state: SimState,
-  unlockedChalkS: number,
-  bestPath: { x: number; y: number; s: number }[],
-  crashScars: CrashScar[],
-  attemptGhosts: GhostReplay[],
-  showAttemptGhosts: boolean,
-  challengerGhost: GhostReplay | null,
-  replayWatermark?: { title: string; speedKmh: number; time: number; position: number },
-  options: RenderOptions = DEFAULT_RENDER_OPTIONS,
-  reviewImpact?: import("./types.ts").CrashInfo,
-  pitMark?: import("./pitWall.ts").PitWorldMark
+  ctx: CanvasRenderingContext2D, width: number, height: number, state: SimState,
+  {options = DEFAULT_RENDER_OPTIONS, clues, scars = [], ghosts = [], overlay}: RenderFrame = {},
 ): void {
   // Matte carbon-slate surround
   ctx.fillStyle = arcadeGround(state.track);
@@ -431,23 +422,19 @@ export function renderSimulation(
     y < state.camera.y+(height-anchorY)/scale+r;
   const visibleCars=[...state.aiCars,...(state.arcade?.trafficCars??[])].filter(car=>inView(car.x,car.y,27));
   for (const car of visibleCars) {
-    drawCarLights(ctx,car.x,car.y,car.heading,car.isBraking,false,state.track.isWet);
+    drawCarLights(ctx,car.x,car.y,car.heading,car.isBraking,state.track.isWet);
   }
-  drawCarLights(ctx,state.player.x,state.player.y,state.player.heading,state.player.isBraking,true,state.track.isWet);
+  drawCarLights(ctx,state.player.x,state.player.y,state.player.heading,state.player.isBraking,state.track.isWet);
   for(const car of visibleCars)drawContactShadow(ctx,car.x,car.y,car.heading);
   drawContactShadow(ctx,state.player.x,state.player.y,state.player.heading);
-  const lamp = (s:number) => {
-    const phase=((s+28)%35+35)%35;
-    return Math.exp(-Math.pow(Math.min(phase,35-phase)/10,2));
-  };
   // 2. Permanent crash scars (dark rubber skidmarks + X1/X2/X3 markers)
-  drawCrashScars(ctx, [...crashScars,...(state.arcade?.scars??[])]);
+  drawCrashScars(ctx, [...scars,...(state.arcade?.scars??[])]);
 
   // 3. Previous best subtle reference line
-  drawBestLine(ctx, bestPath);
+  if (clues) drawBestLine(ctx, clues.path);
 
   // 4. Burned phosphor-amber telemetry vectors (unlocked on crash, or dynamic 200m preview in Gauntlet)
-  const effectiveChalkS = state.gauntlet ? state.player.s + 205 : unlockedChalkS;
+  const effectiveChalkS = state.gauntlet ? state.player.s + 205 : clues?.unlockedS ?? 0;
   drawTelemetryVectors(ctx, state.chalkArrows, effectiveChalkS, inView);
 
 
@@ -461,16 +448,11 @@ export function renderSimulation(
       ctx.fillStyle = "rgba(255, 176, 32, 0.11)";
       ctx.setLineDash([0.8, 0.6]);
       ctx.lineWidth = 0.24;
-      ctx.beginPath();
-      ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+      circle(ctx, 0, 0, 3.6);
       ctx.fill();
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = "#FFB020";
-      ctx.font = "bold 1.05px monospace";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(cr.label, 0, -4.6);
+      label(ctx, cr.label,0,-4.6,1.05,"#FFB020");
       ctx.restore();
     }
 
@@ -486,24 +468,14 @@ export function renderSimulation(
         const r1 = 1.6 + p * 4.2;
         ctx.strokeStyle = i % 3 === 0 ? "#FFFFFF" : i % 3 === 1 ? "#FFB020" : "#FF3B30";
         ctx.lineWidth = 0.22;
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
-        ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
-        ctx.stroke();
+        line(ctx, Math.cos(ang) * r0, Math.sin(ang) * r0, Math.cos(ang) * r1, Math.sin(ang) * r1);
       }
       ctx.restore();
     }
   }
 
   // 6. Phosphor-green multi-attempt ghosts + electric cyan challenger ghost
-  if (showAttemptGhosts) {
-    for (const ghost of attemptGhosts) {
-      drawGhostCar(ctx, ghost, state.tick, state.player.s, state.player.v);
-    }
-  }
-  if (challengerGhost) {
-    drawGhostCar(ctx, challengerGhost, state.tick, state.player.s, state.player.v);
-  }
+  for (const ghost of ghosts) drawGhostCar(ctx, ghost, state.tick, state.player.s, state.player.v);
 
   // 7. 15 AI Sculpted Silhouettes
   for (const car of visibleCars) {
@@ -512,15 +484,13 @@ export function renderSimulation(
       car.x,
       car.y,
       car.heading,
-      car.color,
-      car.accent,
       car.traffic?"T":String(car.id),
       car.isBraking,
       false,
       car.isSpinning,
       car.traffic?"traffic":car.archetype,
       false,
-      lamp(car.s)
+      state.track.isWet
     );
     // Tell before movement, and brake lights plus a short label on the reacting car.
     if (car.defending || car.reactionBrake) {
@@ -549,24 +519,21 @@ export function renderSimulation(
     state.player.x,
     state.player.y,
     state.player.heading,
-    "#E8EBF0",
-    "#FF5500",
     "YOU",
     state.player.isBraking,
     true,
     false,
     "player",
     state.player.boostTimer > 0,
-    lamp(state.player.s)
+    state.track.isWet
   );
   if (isInvuln) {
     ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
     ctx.lineWidth = 0.22;
-    ctx.beginPath();
-    ctx.arc(state.player.x, state.player.y, 2.75, 0, Math.PI * 2);
+    circle(ctx, state.player.x, state.player.y, 2.75);
     ctx.stroke();
     if(state.arcade && !options.reducedMotion && state.arcade.invulnTimer>RECOVERY_SECONDS-IMPACT_TINT_SECONDS){
-      ctx.strokeStyle="#fff4c6";ctx.lineWidth=.38;ctx.beginPath();ctx.arc(state.player.x,state.player.y,2.2,0,Math.PI*2);ctx.stroke();
+      ctx.strokeStyle="#fff4c6";ctx.lineWidth=.38;circle(ctx, state.player.x,state.player.y,2.2);ctx.stroke();
     }
   }
   ctx.restore();
@@ -592,38 +559,32 @@ export function renderSimulation(
         const baseAng = state.player.heading + Math.PI + spread;
         const r0 = 0.3 + spProg * 1.4;
         const r1 = 1.4 + spProg * 3.4 + (i % 3) * 0.5;
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(baseAng) * r0, Math.sin(baseAng) * r0);
-        ctx.lineTo(Math.cos(baseAng) * r1, Math.sin(baseAng) * r1);
-        ctx.stroke();
+        line(ctx, Math.cos(baseAng) * r0, Math.sin(baseAng) * r0, Math.cos(baseAng) * r1, Math.sin(baseAng) * r1);
       }
     }
 
     // Crisp "14 CM" shave callout
     const cm = Math.max(1, Math.round(ev.shaveMeters * 100));
-    ctx.fillStyle = "#FDE047";
-    ctx.font = "bold 1.15px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`${cm} CM`, 0, -2.1 - progress * 1.4);
+    label(ctx, `${cm} CM`,0,-2.1-progress*1.4,1.15,"#FDE047");
     ctx.restore();
   }
 
   // During the half-speed review highlight the actual involved rival or barrier contact.
-  if (reviewImpact) {
-    const car=state.aiCars.find(candidate=>candidate.id===reviewImpact.culpritCarId);
-    const focus=car??reviewImpact;
+  if (overlay?.kind === "review") {
+    const car=state.aiCars.find(candidate=>candidate.id===overlay.impact.culpritCarId);
+    const focus=car??overlay.impact;
     ctx.save();
     ctx.translate(focus.x,focus.y);
     ctx.strokeStyle="#ffb020";ctx.lineWidth=.25;
     ctx.setLineDash([.65,.35]);
-    ctx.beginPath();ctx.arc(0,0,3.05,0,Math.PI*2);ctx.stroke();
+    circle(ctx, 0,0,3.05);ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
   }
-  if(pitMark && inView(pitMark.x,pitMark.y,10)){
+  if(overlay?.kind === "pit" && inView(overlay.mark.x,overlay.mark.y,10)){
+    const pitMark=overlay.mark;
     ctx.save();ctx.translate(pitMark.x,pitMark.y);ctx.strokeStyle="#38bdf8";ctx.lineWidth=.25;
-    ctx.setLineDash([.45,.35]);ctx.beginPath();ctx.arc(0,0,2.8,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+    ctx.setLineDash([.45,.35]);circle(ctx, 0,0,2.8);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle="#071a25";ctx.fillRect(-4.5,-4.7,9,1.5);ctx.fillStyle="#7dd3fc";
     ctx.font="bold 1.0px monospace";ctx.textAlign="center";ctx.textBaseline="middle";
     ctx.fillText(pitMark.action==="brake"?"BRAKE HERE":pitMark.action==="left"?"← LEFT HERE":"RIGHT HERE →",0,-3.95);ctx.restore();
@@ -636,15 +597,11 @@ export function renderSimulation(
     // Precision impact target reticle
     ctx.strokeStyle = "#FF3B30";
     ctx.lineWidth = 0.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+    circle(ctx, 0, 0, 3.2);
     ctx.stroke();
 
     for (const a of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * 2.4, Math.sin(a) * 2.4);
-      ctx.lineTo(Math.cos(a) * 4.1, Math.sin(a) * 4.1);
-      ctx.stroke();
+      line(ctx, Math.cos(a) * 2.4, Math.sin(a) * 2.4, Math.cos(a) * 4.1, Math.sin(a) * 4.1);
     }
 
     const phase=1-Math.min(1,state.hitStopTimer/.18);
@@ -658,18 +615,13 @@ export function renderSimulation(
         const ang=i*2.39996+.25,dist=.6+phase*(2.8+(i%5)*.6),len=1.1*(1-phase)+.25;
         ctx.strokeStyle=i%3===0?"#fff4d6":i%3===1?"#ffb56a":"#ff6535";
         ctx.lineWidth=.13+(i%3)*.035;
-        ctx.beginPath();ctx.moveTo(Math.cos(ang)*dist,Math.sin(ang)*dist);
-        ctx.lineTo(Math.cos(ang)*(dist+len),Math.sin(ang)*(dist+len));ctx.stroke();
+        line(ctx, Math.cos(ang)*dist,Math.sin(ang)*dist, Math.cos(ang)*(dist+len),Math.sin(ang)*(dist+len));
       }
     }
     ctx.restore();
   }
 
   ctx.restore();
-
-  // Screen-space atmospheric & optical telemetry overlays
-
-  // Peripheral contrast is baked into the terrain; no full-screen vignette pass.
 
   // Fine diagonal rain streaks on Rainy Chicane
   if (state.track.isWet) {
@@ -680,10 +632,7 @@ export function renderSimulation(
     for (let i = 0; i < (options.quality === "low" ? 20 : 52); i++) {
       const rx = ((i * 97 + t * 0.35) % (width + 80)) - 40;
       const ry = ((i * 151 + t) % (height + 80)) - 40;
-      ctx.beginPath();
-      ctx.moveTo(rx, ry);
-      ctx.lineTo(rx - 7, ry + 20);
-      ctx.stroke();
+      line(ctx, rx, ry, rx - 7, ry + 20);
     }
     ctx.restore();
   }
@@ -718,30 +667,19 @@ export function renderSimulation(
     const arm = 26;
     ctx.strokeStyle = "rgba(255, 59, 48, 0.72)";
     ctx.lineWidth = 1.5;
-    // Top-left
     ctx.beginPath();
-    ctx.moveTo(pad, pad + arm);
-    ctx.lineTo(pad, pad);
-    ctx.lineTo(pad + arm, pad);
-    // Top-right
-    ctx.moveTo(width - pad - arm, pad);
-    ctx.lineTo(width - pad, pad);
-    ctx.lineTo(width - pad, pad + arm);
-    // Bottom-left
-    ctx.moveTo(pad, height - pad - arm);
-    ctx.lineTo(pad, height - pad);
-    ctx.lineTo(pad + arm, height - pad);
-    // Bottom-right
-    ctx.moveTo(width - pad - arm, height - pad);
-    ctx.lineTo(width - pad, height - pad);
-    ctx.lineTo(width - pad, height - pad - arm);
+    for (const [x,dx] of [[pad,1],[width-pad,-1]]) {
+      for (const [y,dy] of [[pad,1],[height-pad,-1]]) {
+        ctx.moveTo(x,y+dy*arm);ctx.lineTo(x,y);ctx.lineTo(x+dx*arm,y);
+      }
+    }
     ctx.stroke();
     ctx.restore();
   }
 
 
   // Non-blocking pit-wall telemetry flash on Gauntlet sector transition / repair / hit
-  if (state.gauntlet && state.gauntlet.bannerText && state.gauntlet.bannerTimer > 0 && !replayWatermark) {
+  if (state.gauntlet && state.gauntlet.bannerText && state.gauntlet.bannerTimer > 0 && overlay?.kind !== "replay") {
     ctx.save();
     const alpha = Math.min(1, state.gauntlet.bannerTimer / 0.45);
     ctx.globalAlpha = alpha;
@@ -771,7 +709,8 @@ export function renderSimulation(
   }
 
   // Optional baked-in pit-wall telemetry header for Swarm Replay & 8s WebM Clip Export
-  if (replayWatermark) {
+  if (overlay?.kind === "replay") {
+    const replayWatermark = overlay.watermark;
     ctx.save();
     ctx.fillStyle = "rgba(11, 13, 16, 0.85)";
     ctx.fillRect(0, 0, width, 34);

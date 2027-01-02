@@ -69,7 +69,7 @@ function PitReplay({primary,original,marker,options,onMark}:ReplayProps){
         const key=[w,h,d,sim.tick,o.quality,o.reducedMotion].join(":");
         if(c&&(key!==lastKey||lastSim!==sim||lastMarker!==mark)){
           lastKey=key;lastSim=sim;lastMarker=mark;c.setTransform(d,0,0,d,0,0);
-          renderSimulation(c,w,h,sim,0,[],[],originalGhost?[originalGhost]:[],Boolean(originalGhost),null,undefined,o,undefined,mark);
+          renderSimulation(c,w,h,sim,{options:o,ghosts:originalGhost?[originalGhost]:[],overlay:mark?{kind:"pit",mark}:undefined});
         }
       }
       raf=requestAnimationFrame(frame);

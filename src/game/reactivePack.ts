@@ -27,10 +27,10 @@ function lateralShift(move: PackMove, tick: number, tellTicks:number): number {
 }
 
 /** The pack reacts to the physical approach; no access to raw controls or future inputs. */
-export function reactToApproach(track: TrackDef, player: PlayerState, cars: AiCarState[], tick: number, moves: PackMove[],tellTicks=TELL_TICKS): void {
+export function reactToApproach(track: TrackDef, player: PlayerState, cars: AiCarState[], tick: number, moves: PackMove[],tellTicks=TELL_TICKS, allowNewMove=true): void {
   const endTicks=tellTicks+SHIFT_TICKS+HOLD_TICKS+RETURN_TICKS;
   const active = moves.find(m => tick - m.startTick < endTicks);
-  if (!active) {
+  if (!active && allowNewMove) {
     // Only one moving defender at a time. Commit to a side; no chasing the player.
     let candidate: AiCarState | undefined;
     for (const car of cars) {

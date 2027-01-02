@@ -42,7 +42,7 @@ export default function SwarmReplayModal({ mode, session, renderOptions, onClose
   const replayBundle = useMemo(() => {
     const primaryAttempt =
       session.attempts.find((a) => a.won && a.rleInputs) ??
-      [...session.attempts].reverse().find((a) => a.rleInputs) ??
+      session.attempts.findLast((a) => a.rleInputs) ??
       null;
 
     const primaryInputs = primaryAttempt?.rleInputs
@@ -200,25 +200,11 @@ export default function SwarmReplayModal({ mode, session, renderOptions, onClose
             }
           }
 
-          renderSimulation(
-            ctx,
-            w,
-            h,
-            sim,
-            session.unlockedChalkS,
-            session.bestPath,
-            activeScars,
-            replayBundle.swarmGhosts,
-            swarmOnRef.current,
-            null,
-            {
-              title: track.name,
-              speedKmh: Math.round(sim.player.v * 3.6),
-              time: tickRef.current * DT,
-              position: sim.position,
-            },
-            renderOptions
-          );
+          renderSimulation(ctx,w,h,sim,{
+            options:renderOptions, clues:{unlockedS:session.unlockedChalkS,path:session.bestPath},
+            scars:activeScars, ghosts:swarmOnRef.current?replayBundle.swarmGhosts:[],
+            overlay:{kind:"replay",watermark:{title:track.name,speedKmh:Math.round(sim.player.v*3.6),time:tickRef.current*DT,position:sim.position}},
+          });
         }
       }
 

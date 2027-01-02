@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { blankInput, driveKey, PADDLES, type DriveKey } from "@/game/controls";
 import { DT, stepSimulation } from "@/game/engine";
 import { reconstructRun, drillCleared, type PracticeDrill, ghostForRun } from "@/game/practiceLab";
 import type { DecodedGhostChallenge } from "@/game/ghostCodec";
@@ -13,7 +14,6 @@ type CoachProps={kind:"coached";original:DecodedGhostChallenge;marker:PitWorldMa
 type Props=(DrillProps|CoachProps)&{options:RenderOptions;onClose?:()=>void};
 
 type DrivePhase="ready"|"running"|"success"|"failed";
-const blankInput=():InputState=>({left:false,right:false,brake:false});
 
 export default function IsolatedDrive(props:Props){
   const mode=props.kind==="drill"?props.drill.mode:props.original.mode;
@@ -43,15 +43,13 @@ export default function IsolatedDrive(props:Props){
     phaseRef.current="running";setPhase("running");
   },[]);
   useEffect(()=>{
-    const map=(key:string):keyof InputState|null=>
-      ["ArrowLeft","a","A"].includes(key)?"left":["ArrowRight","d","D"].includes(key)?"right":["ArrowDown","s","S"].includes(key)?"brake":null;
     const down=(e:KeyboardEvent)=>{
       if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;
-      const k=map(e.key);
+      const k=driveKey(e.key);
       if(k){e.preventDefault();inputRef.current[k]=true;}
       if(e.key===" "&&!(e.target instanceof HTMLButtonElement)){e.preventDefault();begin();}
     };
-    const up=(e:KeyboardEvent)=>{const k=map(e.key);if(k)inputRef.current[k]=false;};
+    const up=(e:KeyboardEvent)=>{const k=driveKey(e.key);if(k)inputRef.current[k]=false;};
     const blur=()=>{inputRef.current=blankInput();};
     window.addEventListener("keydown",down);window.addEventListener("keyup",up);window.addEventListener("blur",blur);
     return()=>{window.removeEventListener("keydown",down);window.removeEventListener("keyup",up);window.removeEventListener("blur",blur);};
@@ -68,7 +66,7 @@ export default function IsolatedDrive(props:Props){
           stepSimulation(sim,inputRef.current);acc-=DT;
           const passed=props.kind==="drill"&&drillCleared(sim,targetS);
           if(passed||sim.status==="finished"||sim.status==="crashed"){
-            const success=passed||(props.kind==="coached"&&sim.status==="finished"&&sim.position===1);
+            const success=passed||(props.kind==="coached"&&sim.status==="finished"&&(sim.arcade!==null||sim.position===1));
             phaseRef.current=success?"success":"failed";setPhase(phaseRef.current);inputRef.current=blankInput();
             updateHud(sim);resultRef.current(sim);
             break;
@@ -86,7 +84,7 @@ export default function IsolatedDrive(props:Props){
         const key=[sim.tick,sim.status,w,h,d,props.options.quality,props.options.reducedMotion].join(":");
         if(c&&(drawn!==sim||lastKey!==key)){
           drawn=sim;lastKey=key;c.setTransform(d,0,0,d,0,0);
-          renderSimulation(c,w,h,sim,0,[],props.kind==="drill"?[props.drill.scar]:[],[ghost],true,null,undefined,props.options,undefined,props.kind==="coached"?props.marker:undefined);
+          renderSimulation(c,w,h,sim,{options:props.options,ghosts:[ghost],...(props.kind==="drill"?{scars:[props.drill.scar]}:{overlay:{kind:"pit",mark:props.marker}})});
         }
       }
       raf=requestAnimationFrame(frame);
@@ -94,11 +92,10 @@ export default function IsolatedDrive(props:Props){
     raf=requestAnimationFrame(frame);
     return()=>cancelAnimationFrame(raf);
   },[ghost,props.kind,props.options.quality,props.options.reducedMotion,targetS,updateHud]);
-  const press=(key:"left"|"right"|"brake",e:React.PointerEvent<HTMLButtonElement>)=>{
+  const press=(key:DriveKey,e:React.PointerEvent<HTMLButtonElement>)=>{
     e.currentTarget.setPointerCapture(e.pointerId);inputRef.current[key]=true;
   };
-  const release=(key:"left"|"right"|"brake")=>{inputRef.current[key]=false;};
-  const controls=(["left","brake","right"] as const);
+  const release=(key:DriveKey)=>{inputRef.current[key]=false;};
   return <div data-testid={props.kind==="drill"?"second-chance-drive":"pit-coached-drive"} className="min-w-0">
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
       <span className="text-[#ffb020] font-bold">{props.kind==="drill"?"REWIND PRACTICE · NO TRY USED":"COACHED RUN · UNRANKED"}</span>
@@ -124,7 +121,7 @@ export default function IsolatedDrive(props:Props){
       </div>}
     </div>
     <div className="mt-2 grid grid-cols-3 gap-2">
-      {controls.map(key=><button key={key} aria-label={key==="left"?"Practice left":key==="right"?"Practice right":"Practice brake"} type="button" onPointerDown={e=>press(key,e)} onPointerUp={()=>release(key)} onPointerCancel={()=>release(key)} onLostPointerCapture={()=>release(key)} className="touch-none rounded border border-white/15 bg-[#16212d] py-3 text-sm font-bold text-white active:bg-[#ff5500] active:text-black">{key==="left"?"◀ LEFT":key==="right"?"RIGHT ▶":"BRAKE"}</button>)}
+      {PADDLES.map(({key, label, practice})=><button key={key} aria-label={practice} type="button" onPointerDown={e=>press(key,e)} onPointerUp={()=>release(key)} onPointerCancel={()=>release(key)} onLostPointerCapture={()=>release(key)} className="touch-none rounded border border-white/15 bg-[#16212d] py-3 text-sm font-bold text-white active:bg-[#ff5500] active:text-black">{label}</button>)}
     </div>
     <p className="mt-1 text-center text-[11px] text-slate-400">Arrow keys or touch paddles · automatic throttle · no ranked attempts spent.</p>
   </div>;

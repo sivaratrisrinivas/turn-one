@@ -47,7 +47,7 @@ function advanceOne(input){stepSimulation(state,input|| (autopilot?safeInput(sta
 window.advance=(n,input)=>{for(let i=0;i<n;i++)advanceOne(input);draw();return readState();};
 window.readState=()=>({status:state.status,tick:state.tick,time:state.time,s:state.player.s,d:state.player.d,speed:state.player.v,position:state.position,track:state.track.id,nearMiss:state.nearMissCount});
 window.challenge=()=>encodeGhostChallenge(state.mode,state.time,state.recordedInputs,state.launchQuality);
-window.draw=()=>{const dpr=Math.min(quality==='low'?1:quality==='balanced'?1.5:2,devicePixelRatio),w=innerWidth,h=innerHeight;if(canvas.width!==Math.floor(w*dpr)||canvas.height!==Math.floor(h*dpr)){canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);renderSimulation(ctx,w,h,state,unlocked,best,scars,ghosts,true,null,undefined,{quality,reducedMotion:reduced});};
+window.draw=()=>{const dpr=Math.min(quality==='low'?1:quality==='balanced'?1.5:2,devicePixelRatio),w=innerWidth,h=innerHeight;if(canvas.width!==Math.floor(w*dpr)||canvas.height!==Math.floor(h*dpr)){canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);renderSimulation(ctx,w,h,state,{clues:{unlockedS:unlocked,path:best},scars,ghosts,options:{quality,reducedMotion:reduced}});};
 window.bench=async(n=240)=>{const durations=[],intervals=[];let prev=performance.now();for(let i=0;i<n;i++)await new Promise(resolve=>requestAnimationFrame(now=>{intervals.push(now-prev);prev=now;const t=performance.now();advanceOne();draw();durations.push(performance.now()-t);resolve()}));return {durations,intervals,state:readState()};};
 window.reset('monza-t1');window.ready=true;
 </script>`;

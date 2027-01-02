@@ -1,3 +1,6 @@
+import type { RouteLine } from "./waypoints.ts";
+import type { DailyRoute } from "./dailyRules.ts";
+
 export type TrackId =
   | "monza-t1"
   | "spa-la-source"
@@ -15,7 +18,7 @@ export type TrackId =
 export type LaunchQuality = "perfect" | "normal" | "bog";
 
 export type GameMode =
-  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" | "reactive" | "endurance" | "arcade" }
+  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: DailyRoute }
   | { kind: "practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "free-practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "gauntlet"; trackId: TrackId; seed: string }
@@ -85,8 +88,6 @@ export interface TrackDef {
 export interface AiCarSpec {
   id: number; // 1..15 (#1 is leader, #15 is closest to player)
   archetype: Archetype;
-  color: string;
-  accent: string;
   s0: number;
   baseSpeed: number;
   d0: number;
@@ -94,16 +95,13 @@ export interface AiCarSpec {
   eventS: number;
   eventDuration: number;
   spinDir: -1 | 1;
-  chainReactionTime?: number;
-  chainReactionDeflectD?: number;
-  corridor?: { side: -1 | 1; waypoints: readonly { s: number; d: number; targetV: number }[] };
+  chainReaction?: { time: number; deflectD: number };
+  corridor?: { side: -1 | 1; waypoints: RouteLine };
 }
 
 export interface AiCarState {
   id: number;
   archetype: Archetype;
-  color: string;
-  accent: string;
   s: number;
   d: number;
   v: number;
@@ -113,7 +111,6 @@ export interface AiCarState {
   yawOffset: number;
   isBraking: boolean;
   isSpinning: boolean;
-  maneuverActive: boolean;
   defending?: -1 | 1;
   reactionBrake?: boolean;
   traffic?: boolean;
@@ -162,7 +159,6 @@ export interface PlayerState {
   boostTimer: number;
   launchSurgeTimer: number;
   bogTimer: number;
-  onOil: boolean;
 }
 
 export interface CameraState {
@@ -187,7 +183,12 @@ export interface CrashInfo {
   heading: number;
 }
 
-export interface SimState {
+export type RaceRules =
+  | { runKind: "ranked"; gauntlet: null; arcade: null }
+  | { runKind: "gauntlet"; gauntlet: GauntletState; arcade: null }
+  | { runKind: "arcade"; gauntlet: null; arcade: import("./arcade.ts").ArcadeRun };
+
+interface SimCore {
   mode: GameMode;
   track: TrackDef;
   launchQuality: LaunchQuality;
@@ -202,7 +203,6 @@ export interface SimState {
   chainReaction: ChainReactionIncident | null;
   chalkArrows: ChalkArrow[];
   position: number; // 1..16
-  lastPosition: number;
   overtakeEvents: { tick: number; newPosition: number }[];
   nearMissCarIds: number[];
   nearMissCount: number;
@@ -214,10 +214,10 @@ export interface SimState {
   pathHistory: { x: number; y: number; s: number }[];
   recentTrail: { x: number; y: number; heading: number }[];
   recordedInputs: number[];
-  gauntlet: GauntletState | null;
-  arcade: import("./arcade.ts").ArcadeRun | null;
-  safeControlWaypoints: { s: number; d: number; targetV: number }[];
+  safeControlWaypoints: RouteLine;
 }
+
+export type SimState = SimCore & RaceRules;
 
 export interface CrashScar {
   attemptNumber: number;
@@ -283,7 +283,7 @@ export interface MedalProgress {
   bestAttempts: number | null;
 }
 
-export type ChampionshipProgress = Record<TrackId, MedalProgress>;
+export type ChampionshipProgress = Partial<Record<TrackId, MedalProgress>>;
 
 export interface GauntletState {
   sector: number;

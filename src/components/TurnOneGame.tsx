@@ -21,14 +21,11 @@ import {
   getGauntletMode,
   getFreePracticeMode,
   getModeTrack,
-  getTurnIndex,
   getPracticeMode,
   getTodayDateStr,
 } from "@/game/tracks";
 import {
   countTotalMedals,
-  currentDailyMode,
-  createEmptyChampionship,
   createEmptySession,
   evaluateMedals,
   formatGauntletShareCard,
@@ -42,10 +39,15 @@ import {
 } from "@/game/share";
 import { hashString } from "@/game/prng";
 import { renderSimulation } from "@/game/renderer";
+import { readText, writeText } from "@/game/storage";
+import { blankInput, driveKey, PADDLES } from "@/game/controls";
+import { isArcadeMode, hasReactivePack } from "@/game/dailyRules";
+import { getTurnIndex, progressiveStage } from "@/game/raceStages";
 import {ARCADE_RETRIES} from "@/game/arcade";
 import {createIncidentReview,incidentLesson,rememberReviewFrame,reviewDuration,reviewFrame,type IncidentReview} from "@/game/incidentReview";
 import { DEFAULT_RENDER_OPTIONS, QUALITY_DPR, type RenderOptions, type VisualQuality } from "@/game/circuitArt";
 import { TurnOneAudio } from "@/game/audio";
+import { GameButton, Metric, RaceCard, StatusLine, TrackBadges } from "./gameUi";
 import ChampionshipModal from "@/components/ChampionshipModal";
 import LeagueModal from "@/components/LeagueModal";
 import SecondChanceModal from "@/components/SecondChanceModal";
@@ -58,10 +60,8 @@ import type {
   AttemptRecord,
   ChampionshipProgress,
   CrashScar,
-  CrashInfo,
   GameMode,
   GauntletBest,
-  GauntletState,
   GhostReplay,
   InputState,
   LaunchQuality,
@@ -69,23 +69,19 @@ import type {
   SimState,
 } from "@/game/types";
 
-interface HudSnapshot {
-  status: SimState["status"];
-  position: number;
-  speedKmh: number;
-  time: number;
-  progress: number;
-  crashMessage: string | null;
-  crashTime: number | null;
-  crash: CrashInfo | null;
-  hitStopActive: boolean;
-  nearMissCount: number;
-  boostActive: boolean;
-  gauntlet: GauntletState | null;
-  retriesLeft: number | null;
+function snapshot(sim: SimState) {
+  return {
+    status: sim.status, position: sim.position, time: sim.time,
+    progress: Math.max(0, Math.min(1, sim.player.s / sim.track.finishS)),
+    crash: sim.crash, gauntlet: sim.gauntlet ? {...sim.gauntlet} : null,
+    retriesLeft: sim.arcade?.retriesLeft ?? null,
+  };
 }
-
-type GantryPhase = "idle" | "counting" | "go";
+type Gantry = { kind: "idle" } | { kind: "counting"; lit: number } | { kind: "go"; since: number };
+type Overlay =
+  | { kind: "tour" | "league" | "swarm" }
+  | { kind: "drill"; drill: PracticeDrill }
+  | { kind: "pit"; link: PitLink; invite: boolean };
 
 export default function TurnOneGame() {
   const [dateStr] = useState<string>(() => getTodayDateStr());
@@ -93,9 +89,7 @@ export default function TurnOneGame() {
   const [session, setSession] = useState<SessionState>(() =>
     createEmptySession(getDailyMode(getTodayDateStr()))
   );
-  const [championship, setChampionship] = useState<ChampionshipProgress>(() =>
-    createEmptyChampionship()
-  );
+  const [championship, setChampionship] = useState<ChampionshipProgress>({});
   const [gauntletBest, setGauntletBest] = useState<GauntletBest>(() => ({
     bestScore: 0,
     bestSectors: 0,
@@ -104,12 +98,8 @@ export default function TurnOneGame() {
   }));
   const [gauntletNewPb, setGauntletNewPb] = useState<boolean>(false);
 
-  const [showTourModal, setShowTourModal] = useState<boolean>(false);
-  const [showSwarmModal, setShowSwarmModal] = useState<boolean>(false);
-  const [showLeague,setShowLeague]=useState(false);
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [leagueProgress,setLeagueProgress]=useState<LeagueProgress>({});
-  const [drill,setDrill]=useState<PracticeDrill|null>(null);
-  const [pitPanel,setPitPanel]=useState<{link:PitLink;invite:boolean}|null>(null);
   const [experimentError,setExperimentError]=useState<string|null>(null);
   const [muted, setMuted] = useState<boolean>(false);
   const [visualQuality, setVisualQuality] = useState<VisualQuality>("high");
@@ -120,11 +110,9 @@ export default function TurnOneGame() {
     const update = () => setReducedMotion(motion.matches);
     update();
     motion.addEventListener("change", update);
-    try {
-      const saved = localStorage.getItem("turn-one-visual-quality");
-      if (saved==="low"||saved==="balanced"||saved==="high") setVisualQuality(saved);
-      else if (window.matchMedia("(max-width: 640px)").matches) setVisualQuality("balanced");
-    } catch { /* Preferences are optional; the game works with storage denied. */ }
+    const saved = readText("turn-one-visual-quality");
+    if (saved==="low"||saved==="balanced"||saved==="high") setVisualQuality(saved);
+    else if (window.matchMedia("(max-width: 640px)").matches) setVisualQuality("balanced");
     return () => motion.removeEventListener("change", update);
   }, []);
   useEffect(() => {
@@ -132,7 +120,7 @@ export default function TurnOneGame() {
   }, [visualQuality,reducedMotion]);
   const changeQuality = (quality: VisualQuality) => {
     setVisualQuality(quality);
-    try { localStorage.setItem("turn-one-visual-quality",quality); } catch {}
+    writeText("turn-one-visual-quality", quality);
   };
   const [showGhosts, setShowGhosts] = useState<boolean>(true);
   const [copiedCard, setCopiedCard] = useState<boolean>(false);
@@ -140,29 +128,16 @@ export default function TurnOneGame() {
   const [challengerGhost, setChallengerGhost] = useState<GhostReplay | null>(null);
 
   // 5-Red-Lights F1 Gantry state
-  const [gantryPhase, setGantryPhase] = useState<GantryPhase>("idle");
-  const [lightsLit, setLightsLit] = useState<number>(0);
+  const [gantry, setGantryState] = useState<Gantry>({kind:"idle"});
+  const gantryRef = useRef<Gantry>(gantry);
+  const setGantry = useCallback((next: Gantry) => { gantryRef.current = next; setGantryState(next); }, []);
+  const gantryPhase = gantry.kind;
   const [launchCallout, setLaunchCallout] = useState<string | null>(null);
-
-  const [hud, setHud] = useState<HudSnapshot>({
-    status: "ready",
-    position: 16,
-    speedKmh: 180,
-    time: 0,
-    progress: 0,
-    crashMessage: null,
-    crashTime: null,
-    crash: null,
-    hitStopActive: false,
-    nearMissCount: 0,
-    boostActive: false,
-    gauntlet: null,
-    retriesLeft: ARCADE_RETRIES,
-  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [initialSimulation] = useState(() => createSimulation(mode));
   const simRef = useRef<SimState>(initialSimulation);
+  const [hud, setHud] = useState(() => snapshot(initialSimulation));
   const reviewFramesRef = useRef<SimState[]>([]);
   const incidentReviewRef = useRef<IncidentReview | null>(null);
   const [reviewing,setReviewing] = useState(false);
@@ -171,7 +146,7 @@ export default function TurnOneGame() {
     setReviewing(false);
   }, []);
   const sessionRef = useRef<SessionState>(session);
-  const inputRef = useRef<InputState>({ left: false, right: false, brake: false });
+  const inputRef = useRef<InputState>(blankInput());
   const audioRef = useRef<TurnOneAudio | null>(null);
   const recordedRunRef = useRef<boolean>(false);
   const showGhostsRef = useRef<boolean>(true);
@@ -180,14 +155,11 @@ export default function TurnOneGame() {
   const challengerGhostRef = useRef<GhostReplay | null>(null);
 
   const gantryTimersRef = useRef<number[]>([]);
-  const gantryPhaseRef = useRef<GantryPhase>("idle");
-  const lightsOutTimestampRef = useRef<number>(0);
-  const jumpedEarlyRef = useRef<boolean>(false);
 
   const track = useMemo(() => getModeTrack(mode), [mode]);
   const totalMedals = useMemo(() => countTotalMedals(championship), [championship]);
   const isGauntlet = mode.kind === "gauntlet";
-  const isArcade=mode.kind==="daily"&&mode.route==="arcade";
+  const isArcade=isArcadeMode(mode);
   const isFreePractice = mode.kind === "free-practice";
   const leagueChapter=mode.kind==="league"?LEAGUE_CHAPTERS[mode.chapter]:null;
 
@@ -198,23 +170,12 @@ export default function TurnOneGame() {
     gantryTimersRef.current = [];
   }, []);
 
-  const syncHudFromSim = useCallback((sim: SimState) => {
-    setHud({
-      status: sim.status,
-      position: sim.position,
-      speedKmh: Math.round(sim.player.v * 3.6),
-      time: sim.time,
-      progress: Math.max(0, Math.min(1, sim.player.s / sim.track.finishS)),
-      crashMessage: sim.crash?.message ?? null,
-      crashTime: sim.crash?.time ?? null,
-      crash: sim.crash,
-      hitStopActive: sim.hitStopTimer > 0,
-      nearMissCount: sim.nearMissCount,
-      boostActive: sim.player.boostTimer > 0,
-      gauntlet: sim.gauntlet ? { ...sim.gauntlet } : null,
-      retriesLeft: sim.arcade?.retriesLeft??null,
-    });
-  }, []);
+  const syncHudFromSim = useCallback((sim: SimState) => setHud(snapshot(sim)), []);
+  const replaceSimulation = useCallback((sim: SimState) => {
+    simRef.current = sim;
+    recordedRunRef.current = false;
+    syncHudFromSim(sim);
+  }, [syncHudFromSim]);
 
   const rebuildSessionVisuals = useCallback((activeMode: GameMode, sess: SessionState) => {
     if (activeMode.kind === "gauntlet") {
@@ -259,17 +220,17 @@ export default function TurnOneGame() {
     setGauntletBest(loadGauntletBest());
     setLeagueProgress(loadLeagueProgress());
 
-    try {
+    {
       const params = readRunParams(new URL(window.location.href));
       if(params.has("pit")){
         const link=parsePitLink(params);
-        if(link)setPitPanel({link,invite:false});
+        if(link)setOverlay({kind:"pit",link,invite:false});
         else setExperimentError("This Pit Wall link is incomplete or invalid.");
         return;
       }
       const rawGhost = params.get("ghost");
       if (!rawGhost) {
-        setMode(currentDailyMode(getTodayDateStr()));
+        setMode(getDailyMode(getTodayDateStr()));
         return;
       }
       const decoded = decodeGhostChallenge(rawGhost);
@@ -290,8 +251,6 @@ export default function TurnOneGame() {
       challengerGhostRef.current = ghost;
       setChallengerGhost(ghost);
       setMode(decoded.mode);
-    } catch {
-      // Ignore malformed query strings
     }
   }, []);
 
@@ -307,10 +266,8 @@ export default function TurnOneGame() {
     clearGantryTimers();
     endReview();
     reviewFramesRef.current=[];
-    inputRef.current={left:false,right:false,brake:false};
-    gantryPhaseRef.current = "idle";
-    setGantryPhase("idle");
-    setLightsLit(0);
+    inputRef.current=blankInput();
+    setGantry({kind:"idle"});
     setLaunchCallout(null);
     setGauntletNewPb(false);
 
@@ -330,15 +287,11 @@ export default function TurnOneGame() {
       }
     }
     rebuildSessionVisuals(mode, loaded);
-    const fresh = createSimulation(mode);
-    simRef.current = fresh;
-    recordedRunRef.current = false;
+    replaceSimulation(createSimulation(mode));
     setCopiedCard(false);
     setCopiedLink(false);
-    setShowSwarmModal(false);
-    setDrill(null);
-    syncHudFromSim(fresh);
-  }, [clearGantryTimers, endReview, mode, rebuildSessionVisuals, syncHudFromSim]);
+    setOverlay(current => current?.kind === "pit" ? current : null);
+  }, [clearGantryTimers, endReview, mode, rebuildSessionVisuals, setGantry, replaceSimulation]);
 
   useEffect(() => {
     audioRef.current = new TurnOneAudio();
@@ -370,8 +323,7 @@ export default function TurnOneGame() {
   const switchMode = useCallback(
     (nextMode: GameMode) => {
       clearChallenger();
-      setShowTourModal(false);
-      setShowLeague(false);
+      setOverlay(null);
       setExperimentError(null);
       setMode(nextMode);
     },
@@ -381,9 +333,7 @@ export default function TurnOneGame() {
   const launchRunNow = useCallback(
     (quality: LaunchQuality) => {
       clearGantryTimers();
-      gantryPhaseRef.current = "idle";
-      setGantryPhase("idle");
-      setLightsLit(0);
+      setGantry({kind:"idle"});
 
       audioRef.current?.playLightsOut(quality);
       audioRef.current?.startEngine();
@@ -400,10 +350,8 @@ export default function TurnOneGame() {
       }
       reviewFramesRef.current=[];
       rememberReviewFrame(reviewFramesRef.current,sim);
-      simRef.current = sim;
-      recordedRunRef.current = false;
+      replaceSimulation(sim);
       setGauntletNewPb(false);
-      syncHudFromSim(sim);
 
       if (quality === "perfect") {
         setLaunchCallout("PERFECT LAUNCH · +14 KPH");
@@ -415,35 +363,29 @@ export default function TurnOneGame() {
         setLaunchCallout(null);
       }
     },
-    [clearGantryTimers, mode, syncHudFromSim]
+    [clearGantryTimers, mode, setGantry, replaceSimulation]
   );
 
   const startGantrySequence = useCallback(() => {
     if (mode.kind !== "gauntlet" && sessionRef.current.completed) return;
-    if (gantryPhaseRef.current !== "idle") return;
+    if (gantryRef.current.kind !== "idle") return;
 
     endReview();
     reviewFramesRef.current=[];
     clearGantryTimers();
-    if(mode.kind==="daily"&&mode.route==="arcade"){launchRunNow("normal");return;}
-    jumpedEarlyRef.current = false;
+    if(isArcadeMode(mode)){launchRunNow("normal");return;}
     setLaunchCallout(null);
     setCopiedCard(false);
 
-    const previewSim = createSimulation(mode, "normal");
-    simRef.current = previewSim;
-    recordedRunRef.current = false;
-    syncHudFromSim(previewSim);
+    replaceSimulation(createSimulation(mode, "normal"));
 
-    gantryPhaseRef.current = "counting";
-    setGantryPhase("counting");
-    setLightsLit(1);
+    setGantry({kind:"counting",lit:1});
     audioRef.current?.playLightBeep();
 
     for (let i = 2; i <= 5; i++) {
       const tid = window.setTimeout(() => {
-        if (gantryPhaseRef.current !== "counting") return;
-        setLightsLit(i);
+        if (gantryRef.current.kind !== "counting") return;
+        setGantry({kind:"counting",lit:i});
         audioRef.current?.playLightBeep();
       }, (i - 1) * 130);
       gantryTimersRef.current.push(tid);
@@ -453,32 +395,24 @@ export default function TurnOneGame() {
     const lightsOutMs = 4 * 130 + 165 + holdOffset;
 
     const goTid = window.setTimeout(() => {
-      if (gantryPhaseRef.current !== "counting") return;
-      if (jumpedEarlyRef.current) {
-        launchRunNow("bog");
-        return;
-      }
-      gantryPhaseRef.current = "go";
-      setGantryPhase("go");
-      setLightsLit(0);
-      lightsOutTimestampRef.current = performance.now();
+      if (gantryRef.current.kind !== "counting") return;
+      setGantry({kind:"go",since:performance.now()});
 
       const autoTid = window.setTimeout(() => {
-        if (gantryPhaseRef.current === "go") {
+        if (gantryRef.current.kind === "go") {
           launchRunNow("normal");
         }
       }, 185);
       gantryTimersRef.current.push(autoTid);
     }, lightsOutMs);
     gantryTimersRef.current.push(goTid);
-  }, [clearGantryTimers, endReview, launchRunNow, mode, syncHudFromSim]);
+  }, [clearGantryTimers, endReview, launchRunNow, mode, setGantry, replaceSimulation]);
 
   const handleLaunchReaction = useCallback(() => {
-    if (gantryPhaseRef.current === "counting") {
-      jumpedEarlyRef.current = true;
+    if (gantryRef.current.kind === "counting") {
       launchRunNow("bog");
-    } else if (gantryPhaseRef.current === "go") {
-      const delta = performance.now() - lightsOutTimestampRef.current;
+    } else if (gantryRef.current.kind === "go") {
+      const delta = performance.now() - gantryRef.current.since;
       launchRunNow(delta <= 185 ? "perfect" : "normal");
     }
   }, [launchRunNow]);
@@ -491,14 +425,11 @@ export default function TurnOneGame() {
     setSession(empty);
     saveSession(mode, empty);
     rebuildSessionVisuals(mode, empty);
-    const fresh = createSimulation(mode);
-    simRef.current = fresh;
-    recordedRunRef.current = false;
+    replaceSimulation(createSimulation(mode));
     setCopiedCard(false);
     setCopiedLink(false);
-    setShowSwarmModal(false);
-    syncHudFromSim(fresh);
-  }, [endReview, mode, rebuildSessionVisuals, syncHudFromSim]);
+    setOverlay(null);
+  }, [endReview, mode, rebuildSessionVisuals, replaceSimulation]);
 
   const finalizeRun = useCallback(
     (sim: SimState) => {
@@ -587,17 +518,16 @@ export default function TurnOneGame() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showTourModal || showSwarmModal || showLeague || drill || pitPanel || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+      if (overlay !== null || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key)) {
         e.preventDefault();
       }
       const k = e.key.toLowerCase();
-      if (k === "arrowleft" || k === "a") inputRef.current.left = true;
-      if (k === "arrowright" || k === "d") inputRef.current.right = true;
-      if (k === "arrowdown" || k === "s") inputRef.current.brake = true;
+      const control = driveKey(k);
+      if (control) inputRef.current[control] = true;
 
       if (
-        (gantryPhaseRef.current === "counting" || gantryPhaseRef.current === "go") &&
+        (gantryRef.current.kind === "counting" || gantryRef.current.kind === "go") &&
         (k === " " || k === "arrowup" || k === "w" || k === "enter") &&
         !e.repeat
       ) {
@@ -619,19 +549,20 @@ export default function TurnOneGame() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      if (k === "arrowleft" || k === "a") inputRef.current.left = false;
-      if (k === "arrowright" || k === "d") inputRef.current.right = false;
-      if (k === "arrowdown" || k === "s") inputRef.current.brake = false;
+      const control = driveKey(e.key);
+      if (control) inputRef.current[control] = false;
     };
 
+    const onBlur = () => { inputRef.current = blankInput(); };
+    window.addEventListener("blur", onBlur);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     return () => {
+      window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [endReview, handleLaunchReaction, showSwarmModal, showTourModal, showLeague, drill, pitPanel, startGantrySequence]);
+  }, [endReview, handleLaunchReaction, overlay, startGantrySequence]);
 
   useEffect(() => {
     let rafId = 0;
@@ -733,21 +664,13 @@ export default function TurnOneGame() {
         if (ctx && (shownSim.status==="running" || lastRenderState!==shownSim || lastRenderSession!==sessionRef.current || lastChallenger!==challengerGhostRef.current || lastRenderKey!==key)) {
           lastRenderState=shownSim;lastRenderSession=sessionRef.current;lastChallenger=challengerGhostRef.current;lastRenderKey=key;
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          renderSimulation(
-            ctx,
-            w,
-            h,
-            shownSim,
-            activeReview ? 0 : sessionRef.current.unlockedChalkS,
-            activeReview ? [] : sessionRef.current.bestPath,
-            crashScarsRef.current,
-            activeReview ? [] : attemptGhostsRef.current,
-            !activeReview && showGhostsRef.current,
-            activeReview ? null : challengerGhostRef.current,
-            undefined,
-            options,
-            activeReview?.impact
-          );
+          renderSimulation(ctx, w, h, shownSim, {
+            options, scars: crashScarsRef.current,
+            ...(activeReview ? {overlay:{kind:"review",impact:activeReview.impact}} : {
+              clues: {unlockedS:sessionRef.current.unlockedChalkS,path:sessionRef.current.bestPath},
+              ghosts: [...(showGhostsRef.current ? attemptGhostsRef.current : []), ...(challengerGhostRef.current ? [challengerGhostRef.current] : [])],
+            }),
+          });
         }
       }
 
@@ -826,29 +749,29 @@ export default function TurnOneGame() {
     );
   }, [mode, winningAttempt]);
 
-  const failedAttempt=[...session.attempts].reverse().find(a=>!a.won&&a.rleInputs);
-  const drillAttempt=[...session.attempts].reverse().find(a=>!a.won&&a.rleInputs&&a.crashScar);
+  const failedAttempt=session.attempts.findLast(a=>!a.won&&a.rleInputs);
+  const drillAttempt=session.attempts.findLast(a=>!a.won&&a.rleInputs&&a.crashScar);
   const openDrill=()=>{
     if(!drillAttempt)return;
     const next=makeDrill(mode,drillAttempt);
     if(!next){setExperimentError("This run has no replayable physical crash.");return;}
-    endReview();inputRef.current={left:false,right:false,brake:false};
-    setExperimentError(null);setDrill(next);
+    endReview();inputRef.current=blankInput();
+    setExperimentError(null);setOverlay({kind:"drill",drill:next});
   };
   const openPit=()=>{
     if(!failedAttempt)return;
     const link=pitRequest(mode,failedAttempt);
     if(!link){setExperimentError("Couldn't open that failed run. Try another recorded crash.");return;}
-    endReview();inputRef.current={left:false,right:false,brake:false};
-    setExperimentError(null);setPitPanel({link,invite:true});
+    endReview();inputRef.current=blankInput();
+    setExperimentError(null);setOverlay({kind:"pit",link,invite:true});
   };
   const closePit=()=>{
-    if(pitPanel&&!pitPanel.invite){
+    if(overlay?.kind==="pit"&&!overlay.invite){
       const url=new URL(window.location.href);
       clearRunParams(url,["pit","mark","result"]);
       window.history.replaceState({}, "", url);
     }
-    setPitPanel(null);
+    setOverlay(null);
   };
   const enterLeague=(index:number)=>{
     if(!canEnterLeague(leagueProgress,index))return;
@@ -863,725 +786,226 @@ export default function TurnOneGame() {
   const isDriving = hud.status === "running" && gantryPhase === "idle";
   const turnCount = track.sectors?.length ?? 1;
   const turnIndex = getTurnIndex(track,hud.progress*track.finishS);
+  const stage = progressiveStage(mode, track, hud.progress * track.finishS);
   const retriesLeft = session.completed ? (session.attempts.at(-1)?.retriesLeft??0) : (hud.retriesLeft??ARCADE_RETRIES);
   const attemptText = isArcade ? `${retriesLeft} LEFT` : isFreePractice ? "UNLIMITED" : session.completed && !session.won ? "0 LEFT" : hud.status==="crashed" ? `${attemptsLeft} LEFT` : session.won ? `WON IN ${attemptsUsed}` : `TRY ${nextAttemptNumber}/${MAX_ATTEMPTS}`;
 
-  return (
-    <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
-      {/* Contextual-Focus Top Telemetry Strip (melts away completely while driving!) */}
-      <header
-        data-testid="top-hud"
-        className={`absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-all duration-200 sm:px-5 ${
-          isDriving
-            ? "border-b border-white/10 bg-[#101923]/95 backdrop-blur-none"
-            : "border-b border-white/[0.08] bg-[#0E1116]/95 backdrop-blur-md"
-        }`}
-      >
-        {/* Left: High-signal driving readouts */}
-        <div className="flex items-center gap-3 font-mono tabular-nums sm:gap-4">
-          {/* Brand wordmark (fades out while driving) */}
-          <div
-            data-testid="hud-brand"
-            className={`items-center gap-2 ${isDriving?"hidden":"hidden sm:flex"}`}
-          >
-            <span className="h-2 w-2 rounded-full bg-[#FF5500] shadow-[0_0_8px_rgba(255,85,0,0.85)]" />
-            <h1 className="text-xs font-bold tracking-[0.2em] text-[#E8EBF0]">TURN ONE</h1>
-            <div className="ml-1 h-4 w-px bg-white/10" />
-          </div>
+  // Exactly one race screen. A recovery or a level change leaves it in "drive".
+  const g = hud.gauntlet;
+  const screen = gantry.kind !== "idle" ? "gantry"
+    : reviewing ? "review"
+    : g && hud.status === "crashed" ? "gauntlet-result"
+    : session.completed ? "summary"
+    : hud.status === "ready" ? "launch"
+    : hud.status === "crashed" && !isArcade ? "incident" : "drive";
+  const activeOptions = {quality: visualQuality, reducedMotion};
+  const nav = [
+    {label:"DAILY", active: mode.kind==="daily", tone:"orange", click:()=>switchMode(getDailyMode(dateStr))},
+    {label:"LEAGUE", id:"league-btn", active:mode.kind==="league", tone:"amber", click:()=>setOverlay({kind:"league"})},
+    {label:"PRACTICE", id:"practice-btn", active:isFreePractice, tone:"cyan", click:()=>switchMode(getFreePracticeMode(track.id))},
+    {label:`TOUR (${totalMedals}/36)`, id:"tour-btn", active:mode.kind==="practice", tone:"amber", click:()=>setOverlay({kind:"tour"})},
+    {label:"GAUNTLET", id:"gauntlet-btn", active:isGauntlet, tone:"green", click:()=>switchMode(getGauntletMode(`gauntlet-${Date.now()}`))},
+  ] satisfies {label:string;id?:string;active:boolean;tone:"orange"|"amber"|"cyan"|"green";click:()=>void}[];
 
-          {isGauntlet && hud.gauntlet ? (
-            /* Ultra-minimal Gauntlet Driving HUD: 3 Chassis LEDs + Sector + Score + Combo */
-            <div className="flex items-center gap-3">
-              {/* 3 Glowing Chassis Life LEDs */}
-              <div
-                data-testid="gauntlet-lives"
-                className="flex items-center gap-1.5"
-                aria-label="Chassis lives"
-              >
-                {[1, 2, 3].map((lifeIdx) => {
-                  const alive = lifeIdx <= hud.gauntlet!.lives;
-                  return (
-                    <span
-                      key={lifeIdx}
-                      className={`h-2.5 w-2.5 rounded-full transition-all ${
-                        alive
-                          ? hud.gauntlet!.lives === 1
-                            ? "bg-[#FFB020] shadow-[0_0_8px_rgba(255,176,32,0.9)]"
-                            : "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
-                          : "border border-[#FF3B30]/50 bg-[#FF3B30]/15"
-                      }`}
-                    />
-                  );
-                })}
-              </div>
+  const attemptTools = (fullLabel = false) => (drillAttempt || failedAttempt) && <div className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-2">
+    {drillAttempt && <GameButton data-testid="second-chance-btn" tone="amber" className="flex-1" onClick={openDrill}>SECOND CHANCE</GameButton>}
+    {failedAttempt && <GameButton data-testid="pit-wall-btn" tone="cyan" className="flex-1" onClick={openPit}>{fullLabel ? "ASK A FRIEND · PIT WALL" : "PIT WALL"}</GameButton>}
+  </div>;
 
-              <span
-                data-testid="gauntlet-sector"
-                className="text-xs font-bold tracking-wider text-[#FFB020]"
-              >
-                S{hud.gauntlet.sector}
-              </span>
+  const resultPosition = session.attempts.at(-1)?.position ?? 1;
+  const retryMode = mode.kind === "practice" || isFreePractice || isArcade;
+  const resultTitle = isArcade ? session.won ? `Finished P${resultPosition}!` : "Game over"
+    : !session.won ? "No tries left" : isFreePractice ? "Finished first!" : `Finished first in ${attemptsUsed}/6 tries`;
+  const medal = earnedMedals?.gold ? {label:"🥇 GOLD", color:"text-yellow-300"}
+    : earnedMedals?.silver ? {label:"🥈 SILVER", color:"text-slate-200"}
+    : earnedMedals ? {label:"🥉 BRONZE", color:"text-amber-400"} : null;
 
-              <span
-                data-testid="gauntlet-score"
-                className="text-sm font-bold text-white"
-              >
-                {hud.gauntlet.score.toLocaleString("en-US")}
-              </span>
-
-              {hud.gauntlet.combo > 1 && (
-                <span
-                  data-testid="gauntlet-combo"
-                  className="rounded border border-yellow-300/50 bg-yellow-400/15 px-1.5 py-0.5 text-[11px] font-bold text-yellow-300"
-                >
-                  ×{hud.gauntlet.combo}
-                </span>
-              )}
-            </div>
-          ) : (
-            /* The game goal and remaining attempts are essential, even in motion. */
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
-              <div className="flex flex-col">
-                <span className="text-[9px] font-bold tracking-widest text-slate-400">{isArcade?"REACH FINISH":"FINISH FIRST"}</span>
-                <span data-testid="hud-position" className={`text-sm font-bold ${hud.position===1?"text-emerald-400":"text-white"}`}>POSITION {hud.position}/16</span>
-              </div>
-              <div className="flex flex-col border-l border-white/15 pl-3">
-                <span className="text-[9px] font-bold tracking-widest text-slate-400">{isArcade?"RETRIES":isFreePractice?"PRACTICE":"ATTEMPTS"}</span>
-                <span data-testid="hud-attempts" className="font-bold text-sm text-[#FFB020]">{attemptText}</span>
-              </div>
-              <div className="flex flex-col border-l border-white/15 pl-3">
-                <span className="text-[9px] font-bold tracking-widest text-slate-400">COURSE</span>
-                <span data-testid="hud-turn" className="font-bold text-sm text-slate-200">TURN {turnIndex}/{turnCount}</span>
-              </div>
-              <span data-testid="hud-time" className="hidden text-xs font-semibold text-slate-400 sm:inline">{hud.time.toFixed(2)}s</span>
-              {challengerGhost && (
-                <span data-testid="challenger-badge" className="inline-flex items-center gap-1 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
-                  <span>vs. {(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost</span>
-                  {!isDriving && <button type="button" aria-label="Clear challenger ghost" onClick={clearChallenger}>×</button>}
-                </span>
-              )}
-            </div>
-          )}
+  return <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
+    <header data-testid="top-hud" className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#101923]/95 px-3 py-2 sm:px-5">
+      <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums sm:gap-4">
+        <div data-testid="hud-brand" className={isDriving ? "hidden" : "hidden items-center gap-2 sm:flex"}>
+          <span className="h-2 w-2 rounded-full bg-[#FF5500] shadow-[0_0_8px_rgba(255,85,0,0.85)]" />
+          <h1 className="text-xs font-bold tracking-[0.2em]">TURN ONE</h1>
         </div>
-
-        {/* Right: Non-essential controls — fade out completely (opacity-0 pointer-events-none) while driving! */}
-        <div
-          data-testid="hud-controls"
-          className={`flex max-w-full flex-wrap items-center gap-2 sm:gap-3 transition-opacity duration-200 ${
-            isDriving || gantryPhase!=="idle" ? "hidden" : "opacity-100"
-          }`}
-        >
-          <nav aria-label="Track modes" className="flex max-w-full flex-wrap items-center gap-1 font-mono">
-            <button
-              type="button"
-              onClick={() => switchMode(currentDailyMode(dateStr))}
-              className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
-                mode.kind === "daily"
-                  ? "border-[#FF5500] bg-[#FF5500] text-[#0B0D10]"
-                  : "border-white/10 bg-[#141820] text-slate-400 hover:border-white/20 hover:text-slate-200"
-              }`}
-            >
-              DAILY
-            </button>
-
-            <button type="button" data-testid="league-btn" onClick={()=>setShowLeague(true)}
-              className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest ${mode.kind==="league"?"border-[#FFB020] bg-[#FFB020]/20 text-[#FFB020]":"border-white/10 bg-[#141820] text-slate-200"}`}>LEAGUE</button>
-
-            <button
-              type="button"
-              data-testid="practice-btn"
-              onClick={()=>switchMode(getFreePracticeMode(track.id))}
-              className={`rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest ${isFreePractice?"border-cyan-400/60 bg-cyan-500/20 text-cyan-200":"border-white/10 bg-[#141820] text-slate-300"}`}
-            >PRACTICE</button>
-
-            <button
-              type="button"
-              data-testid="tour-btn"
-              onClick={() => setShowTourModal(true)}
-              className={`whitespace-nowrap rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
-                mode.kind === "practice"
-                  ? "border-[#FFB020] bg-[#FFB020]/15 text-[#FFB020]"
-                  : "border-white/10 bg-[#141820] text-slate-300 hover:border-white/25 hover:text-white"
-              }`}
-            >
-              TOUR ({totalMedals}/36)
-            </button>
-
-            <button
-              type="button"
-              data-testid="gauntlet-btn"
-              onClick={() => switchMode(getGauntletMode(`gauntlet-${Date.now()}`))}
-              className={`whitespace-nowrap rounded border px-2.5 py-1 text-[10px] font-bold tracking-widest transition ${
-                isGauntlet
-                  ? "border-emerald-400 bg-emerald-400 text-[#0B0D10]"
-                  : "border-white/10 bg-[#141820] text-slate-300 hover:border-emerald-400/50 hover:text-emerald-300"
-              }`}
-            >
-              GAUNTLET
-            </button>
-
-            {!isGauntlet && (
-              <button
-                type="button"
-                data-testid="ghosts-toggle-btn"
-                onClick={() => setShowGhosts((g) => !g)}
-                className={`ml-1 inline-flex items-center gap-1.5 whitespace-nowrap rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
-                  showGhosts
-                    ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-300"
-                    : "border-white/10 bg-[#141820] text-slate-500 hover:text-slate-300"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    showGhosts ? "bg-emerald-400" : "bg-slate-600"
-                  }`}
-                />
-                GHOSTS: {showGhosts ? "ON" : "OFF"}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? "Unmute audio" : "Mute audio"}
-              className={`rounded border px-2 py-1 text-[10px] font-bold tracking-widest transition ${
-                muted
-                  ? "border-white/10 bg-[#141820] text-slate-500"
-                  : "border-white/15 bg-[#161b24] text-slate-300 hover:text-white"
-              }`}
-            >
-              {muted ? "MUTE" : "AUDIO"}
-            </button>
-          </nav>
-        </div>
-        {!isGauntlet && (
-          <div data-testid="race-progress" aria-label={`Race progress ${Math.round(hud.progress*100)} percent`} className="flex h-1 w-full overflow-hidden rounded bg-white/10" role="progressbar" aria-valuenow={Math.round(hud.progress*100)} aria-valuemin={0} aria-valuemax={100}>
-            {(track.sectors??[{startS:0,endS:track.finishS}]).map((sector,i)=>{
-              const length=sector.endS-sector.startS;
-              const percent=Math.max(0,Math.min(1,(hud.progress*track.finishS-sector.startS)/length))*100;
-              return <div key={i} className="relative mr-px h-full bg-white/10" style={{width:`${length/track.finishS*100}%`}}><div className="h-full bg-[#FFB020]" style={{width:`${percent}%`}} /></div>
-            })}
+        {g ? <div className="flex items-center gap-3">
+          <div data-testid="gauntlet-lives" className="flex items-center gap-1.5" aria-label="Chassis lives">
+            {[1,2,3].map(life => <span key={life} className={`h-2.5 w-2.5 rounded-full ${life > g.lives ? "border border-[#FF3B30]/50 bg-[#FF3B30]/15" : g.lives===1 ? "bg-[#FFB020]" : "bg-emerald-400"}`}/>)}
           </div>
-        )}
-      </header>
-
-      {/* Centered arcade racing viewport */}
-      <div className="relative flex-1 overflow-hidden bg-[#14202a]">
-        <canvas
-          ref={canvasRef}
-          data-testid="game-canvas"
-          className="mx-auto block h-full w-full max-w-[960px] touch-none"
-        />
-
-        {/* Launch Quality Micro-Callout */}
-        {launchCallout && (
-          <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center">
-            <span
-              data-testid="launch-callout"
-              className={`rounded border px-3 py-1 font-mono text-xs font-bold tracking-[0.18em] shadow-lg backdrop-blur ${
-                launchCallout.includes("PERFECT")
-                  ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
-                  : "border-[#FF3B30]/60 bg-[#FF3B30]/20 text-[#FF3B30]"
-              }`}
-            >
-              {launchCallout}
-            </span>
-          </div>
-        )}
-
-        {/* 5-Red-Lights F1 Gantry Overlay */}
-        {gantryPhase !== "idle" && (
-          <div
-            data-testid="f1-gantry"
-            onPointerDown={handleLaunchReaction}
-            className="absolute inset-x-0 top-24 z-30 sm:top-16 flex flex-col items-center px-4"
-          >
-            <div className="rounded-lg border border-white/15 bg-[#0E1116]/95 px-6 py-4 shadow-[0_24px_80px_rgba(0,0,0,0.9)] backdrop-blur-md">
-              <div className="flex items-center gap-3">
-                {[1, 2, 3, 4, 5].map((pod) => {
-                  const lit = gantryPhase === "counting" && pod <= lightsLit;
-                  return (
-                    <div
-                      key={pod}
-                      className="flex h-10 w-10 items-center justify-center rounded border border-white/10 bg-[#080A0D]"
-                    >
-                      <span
-                        className={`h-6 w-6 rounded-full transition-all duration-75 ${
-                          lit
-                            ? "bg-[#FF2A3B] shadow-[0_0_18px_rgba(255,42,59,0.95)]"
-                            : gantryPhase === "go"
-                            ? "bg-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.95)]"
-                            : "bg-white/[0.06]"
-                        }`}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="mt-2.5 text-center font-mono text-[10px] font-bold tracking-[0.2em] text-slate-400">
-                {gantryPhase === "go"
-                  ? "LIGHTS OUT · TAP SPACE / ↑ NOW!"
-                  : "HOLD FOR LIGHTS OUT..."}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Launch Card (Daily / Tour / Gauntlet) */}
-        {hud.status === "ready" && gantryPhase === "idle" && (isGauntlet || !session.completed) && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0D10]/50 px-4 pb-4 pt-24 backdrop-blur-[1.5px] sm:py-4">
-            <div className="w-full max-w-md max-h-full overflow-y-auto rounded-lg border border-white/[0.12] bg-[#0E1116]/95 p-4 sm:max-h-none sm:p-6 shadow-[0_24px_80px_rgba(0,0,0,0.8)]">
-              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
-                <span className={isGauntlet ? "text-emerald-400" : "text-[#FFB020]"}>
-                  {isGauntlet
-                    ? "ENDLESS SURVIVAL · 3 CHASSIS LIVES"
-                    : isArcade ? `3 RETRIES · ${track.countryCode}` : isFreePractice ? "FREE PRACTICE · UNLIMITED RETRIES" : `${attemptsLeft} TRIES LEFT · ${track.countryCode}`}
-                </span>
-                <span className="text-slate-400">
-                  {isGauntlet
-                    ? gauntletBest.bestScore > 0
-                      ? `PB ${gauntletBest.bestScore.toLocaleString("en-US")}`
-                      : "12 SECTORS LOOP"
-                    : challengerGhost
-                    ? `VS ${(challengerGhost.finishTime ?? 0).toFixed(2)}S GHOST`
-                    : session.unlockedChalkS > 0
-                    ? "ROAD CLUES ACTIVE"
-                    : `${turnCount} TURN${turnCount===1?"":"S"}`}
-                </span>
-              </div>
-
-              <h2 className="mt-3 text-2xl font-bold tracking-tight text-white">
-                {isGauntlet ? "Endless Night Gauntlet" : leagueChapter ? leagueChapter.title : track.name}
-              </h2>
-              <p className="mt-1 text-sm text-slate-400">
-                {isGauntlet
-                  ? "Chain all 12 night circuits non-stop at escalating pace. Clear 3 clean sectors to repair +1 chassis life."
-                  : leagueChapter ? `${track.name} · ${leagueChapter.rival}` : track.subtitle}
-              </p>
-              {leagueChapter&&<div data-testid="league-lesson" className="mt-2 rounded border border-cyan-400/25 bg-cyan-500/5 p-2 text-xs leading-relaxed text-cyan-100"><span className="font-mono font-bold text-cyan-300">RIVAL BRIEF · {leagueChapter.rival}</span><p className="mt-1">{leagueChapter.lesson}</p></div>}
-              {!isGauntlet && (
-                <div data-testid="race-objective" className="mt-3 rounded border border-[#FFB020]/25 bg-[#FFB020]/8 p-3">
-                  <p className="text-lg font-extrabold leading-tight text-white">{isArcade?"Reach the finish. Race the pack.":"Start last. Finish first."}</p>
-                  <p className="mt-1 text-sm text-amber-100">{isArcade?"3 automatic retries.":isFreePractice?"Unlimited tries.":`${attemptsLeft} of 6 tries left for the whole race.`} {turnCount>1?`${turnCount} linked turns.`:"One short corner."}</p>
-                  <p className="mt-1 text-xs text-slate-300">{isArcade?"Crash? Recover on the road and keep going. A fourth crash ends the race.":isFreePractice?"Every crash leaves a clue. Practice never spends daily tries.":"A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
-                  {mode.kind==="daily"&&(mode.route==="reactive"||mode.route==="endurance"||mode.route==="arcade")&&<p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">Rivals defend the side you approach. Watch their arrows, then take the open line.</p>}
-                </div>
-              )}
-
-              {!isGauntlet && (
-                <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] tracking-wider">
-                  <span className="rounded border border-white/10 bg-[#141820] px-2 py-0.5 text-slate-300">
-                    PAR {(track.parTimeMs / 1000).toFixed(2)}S
-                  </span>
-                  {track.isWet && (
-                    <span className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-sky-300">
-                      WET NIGHT
-                    </span>
-                  )}
-                  {track.streetWalls && (
-                    <span className="rounded border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-rose-300">
-                      STREET WALLS
-                    </span>
-                  )}
-                  {track.oilPatch && (
-                    <span className="rounded border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-violet-300">
-                      OIL PATCH
-                    </span>
-                  )}
-                  {track.hasChainReaction && (
-                    <span className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-amber-300">
-                      CHAIN INCIDENT
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <button
-                type="button"
-                data-testid="launch-btn"
-                onClick={startGantrySequence}
-                className={`mt-5 w-full rounded px-5 py-3 font-mono text-xs font-bold tracking-[0.18em] text-[#0B0D10] transition active:scale-[0.99] ${
-                  isGauntlet
-                    ? "bg-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.3)] hover:bg-emerald-300"
-                    : "bg-[#FF5500] shadow-[0_0_24px_rgba(255,85,0,0.3)] hover:bg-[#ff6a1f]"
-                }`}
-              >
-                {isGauntlet
-                  ? "START GAUNTLET · SPACE"
-                  : isArcade?"START RACE · SPACE":isFreePractice ? "PRACTICE NOW · SPACE" : `RACE · TRY ${nextAttemptNumber} OF 6 (SPACE)`}
-              </button>
-
-              <div className="mt-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-slate-500">
-                <span>STEER: ← → / A D</span>
-                <span>BRAKE: ↓ / S</span>
-              </div>
-              {!isGauntlet&&!isFreePractice&&<button type="button" data-testid="practice-from-launch" onClick={()=>switchMode(getFreePracticeMode(track.id))} className="mt-2 w-full py-1.5 text-xs text-cyan-200 hover:text-white">Not ready? Practice one corner without limits</button>}
-              <label className="mt-3 flex items-center justify-between border-t border-white/10 pt-3 font-mono text-[10px] tracking-widest text-slate-400">
-                VISUAL QUALITY
-                <select aria-label="Visual quality" data-testid="visual-quality" value={visualQuality}
-                  onChange={e=>{const v=e.currentTarget.value;if(v==="low"||v==="balanced"||v==="high")changeQuality(v);}}
-                  className="rounded border border-white/15 bg-[#16212a] px-2 py-1.5 text-slate-100">
-                  <option value="low">PERFORMANCE</option>
-                  <option value="balanced">BALANCED</option>
-                  <option value="high">CINEMATIC</option>
-                </select>
-              </label>
-            </div>
-          </div>
-        )}
-
-        {!isGauntlet && !isArcade && reviewing && (
-          <div data-testid="incident-review" className="pointer-events-none absolute inset-x-0 top-24 z-30 flex justify-center px-3 sm:top-20">
-            <div className="pointer-events-auto flex max-w-lg items-center gap-3 rounded border border-[#FFB020]/60 bg-[#111722]/95 px-3 py-2 shadow-xl">
-              <div><p className="font-mono text-[10px] font-bold tracking-wider text-[#FFB020]">LAST MOMENT · ½ SPEED</p><p className="text-xs text-slate-200">{hud.crashMessage}</p></div>
-              <button data-testid="skip-review" type="button" onClick={endReview} className="shrink-0 rounded border border-white/20 px-3 py-2 text-xs font-bold text-white">SKIP</button>
-            </div>
-          </div>
-        )}
-
-        {/* Forensic Incident Alert Strip (Daily / Tour) */}
-        {!isGauntlet && !isArcade && !reviewing && hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
-          <div className="absolute inset-x-0 top-32 z-20 flex justify-center px-3 sm:top-20">
-            <div
-              data-testid="forensic-banner"
-              className="w-full max-w-xl rounded-lg border border-[#FF3B30]/50 bg-[#0E1116]/95 p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)] backdrop-blur-md"
-            >
-              <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 font-mono text-[10px] font-bold tracking-[0.18em] text-[#FF3B30]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B30]" />
-                    <span>
-                      {hud.crash?.culpritArchetype==="pace"?"FINISHED, NOT FIRST":"CRASH RECORDED"} · {isFreePractice?"UNLIMITED PRACTICE":`${attemptsLeft} TRIES LEFT`}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 font-mono text-sm font-semibold uppercase tracking-wide text-white">
-                    {hud.crashMessage}
-                  </p>
-                  <p data-testid="incident-lesson" className="mt-1 text-xs leading-relaxed text-slate-300">{incidentLesson(hud.crash)}</p>
-                </div>
-                <button
-                  type="button"
-                  data-testid="next-attempt-btn"
-                  onClick={startGantrySequence}
-                  className="w-full shrink-0 rounded bg-[#FF5500] sm:w-auto px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.15em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
-                >
-                  {isFreePractice?"TRY AGAIN":`TRY ${nextAttemptNumber}/6`} · SPACE
-                </button>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-2">
-                {drillAttempt&&<button type="button" data-testid="second-chance-btn" onClick={openDrill} className="flex-1 rounded border border-[#FFB020]/45 bg-[#FFB020]/10 px-2 py-2 text-xs font-bold text-[#FFB020]">↶ SECOND CHANCE</button>}
-                {failedAttempt&&<button type="button" data-testid="pit-wall-btn" onClick={openPit} className="flex-1 rounded border border-cyan-400/35 bg-cyan-500/10 px-2 py-2 text-xs font-bold text-cyan-200">ASK A FRIEND · PIT WALL</button>}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Gauntlet Telemetry Summary Modal (at 0 lives) */}
-        {isGauntlet && hud.status === "crashed" && hud.gauntlet && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/80 p-4 backdrop-blur-sm">
-            <div
-              data-testid="gauntlet-summary-modal"
-              className="w-full max-w-md rounded-lg border border-white/[0.14] bg-[#0E1116] p-6 shadow-[0_28px_90px_rgba(0,0,0,0.9)]"
-            >
-              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
-                <span className="text-[#FF3B30]">CHASSIS DESTROYED · 0/3 LIVES</span>
-                <span className="text-slate-500">GAUNTLET TELEMETRY</span>
-              </div>
-
-              <div className="mt-3 flex items-baseline justify-between gap-2">
-                <div>
-                  <p className="font-mono text-[10px] tracking-widest text-slate-400">TOTAL SCORE</p>
-                  <h2 className="font-mono text-3xl font-bold tabular-nums text-white">
-                    {hud.gauntlet.score.toLocaleString("en-US")}
-                  </h2>
-                </div>
-                {gauntletNewPb ? (
-                  <span className="rounded border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 font-mono text-[10px] font-bold tracking-widest text-emerald-300">
-                    NEW PB!
-                  </span>
-                ) : (
-                  <span className="font-mono text-xs text-slate-400">
-                    PB {gauntletBest.bestScore.toLocaleString("en-US")}
-                  </span>
-                )}
-              </div>
-
-              <div className="mt-4 grid grid-cols-2 gap-2 font-mono text-xs">
-                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
-                  <div className="text-[10px] text-slate-500">SECTORS CLEARED</div>
-                  <div className="mt-0.5 font-bold text-[#FFB020]">
-                    {hud.gauntlet.sectorsCleared}{" "}
-                    <span className="text-[10px] font-normal text-slate-400">
-                      ({hud.gauntlet.furthestCircuitName})
-                    </span>
-                  </div>
-                </div>
-                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
-                  <div className="text-[10px] text-slate-500">SURVIVAL TIME</div>
-                  <div className="mt-0.5 font-bold text-white">{hud.time.toFixed(1)}s</div>
-                </div>
-                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
-                  <div className="text-[10px] text-slate-500">OVERTAKES</div>
-                  <div className="mt-0.5 font-bold text-white">{hud.gauntlet.totalOvertakes}</div>
-                </div>
-                <div className="rounded border border-white/[0.07] bg-[#131720] p-2.5">
-                  <div className="text-[10px] text-slate-500">MAX STREAK</div>
-                  <div className="mt-0.5 font-bold text-yellow-300">×{hud.gauntlet.maxCombo}</div>
-                </div>
-              </div>
-
-              <pre
-                data-testid="gauntlet-card-preview"
-                className="mt-4 overflow-x-auto rounded border border-white/[0.08] bg-[#080A0D] p-3 font-mono text-[11px] leading-relaxed text-slate-200"
-              >
-                {gauntletShareText}
-              </pre>
-
-              <div className="mt-4 flex gap-2">
-                <button
-                  type="button"
-                  data-testid="copy-gauntlet-btn"
-                  onClick={copyShareCard}
-                  className="flex-1 rounded bg-[#FF5500] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-[#0B0D10] transition hover:bg-[#ff6a1f]"
-                >
-                  {copiedCard ? "COPIED CARD" : "COPY GAUNTLET CARD"}
-                </button>
-                <button
-                  type="button"
-                  data-testid="drive-again-btn"
-                  onClick={startGantrySequence}
-                  className="flex-1 rounded border border-emerald-400/50 bg-emerald-500/15 px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-emerald-300 transition hover:bg-emerald-500/25"
-                >
-                  DRIVE AGAIN (SPACE)
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Daily / Tour Timing Sheet Modal */}
-        {!isGauntlet && !reviewing && session.completed && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0B0D10]/75 p-4 backdrop-blur-sm">
-            <div
-              data-testid="summary-modal"
-              className="w-full max-w-md max-h-full overflow-y-auto rounded-lg border border-white/[0.14] bg-[#0E1116] p-6 shadow-[0_28px_90px_rgba(0,0,0,0.9)]"
-            >
-              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
-                <span className={session.won ? "text-emerald-400" : "text-[#FF3B30]"}>
-                  {session.won ? `CHECKERED FLAG · P${session.attempts.at(-1)?.position??1}` : "SESSION COMPLETE · DNF"}
-                </span>
-                <span className="text-slate-500">TIMING SHEET</span>
-              </div>
-
-              <div className="mt-3 flex items-baseline justify-between gap-2">
-                <h2 className="text-2xl font-bold tracking-tight text-white">
-                  {isArcade ? session.won ? `Finished P${session.attempts.at(-1)?.position??1}!` : "Game over" : session.won
-                    ? isFreePractice ? "Finished first!" : `Finished first in ${attemptsUsed}/6 tries`
-                    : "No tries left"}
-                </h2>
-                {earnedMedals && (
-                  <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold">
-                    {earnedMedals.gold ? (
-                      <span className="rounded border border-yellow-400/50 bg-yellow-400/15 px-2 py-0.5 text-yellow-300">
-                        🥇 GOLD
-                      </span>
-                    ) : earnedMedals.silver ? (
-                      <span className="rounded border border-slate-300/40 bg-slate-200/15 px-2 py-0.5 text-slate-200">
-                        🥈 SILVER
-                      </span>
-                    ) : (
-                      <span className="rounded border border-amber-600/50 bg-amber-600/15 px-2 py-0.5 text-amber-400">
-                        🥉 BRONZE
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {mode.kind==="league" && session.won && <p className="mt-2 text-sm text-emerald-300" data-testid="league-win">{nextLeagueChapter!==null?`${LEAGUE_CHAPTERS[nextLeagueChapter].title} unlocked!`: mode.chapter===LEAGUE_CHAPTERS.length-1 && leagueProgress[mode.chapter] ? "You beat the Night Final. Rival League complete!" : "First place! Finish earlier chapters to progress in the league."}</p>}
-              {mode.kind==="league"&&<div className="mt-3 flex gap-2">
-                {nextLeagueChapter!==null?<button data-testid="next-league-chapter" onClick={()=>enterLeague(nextLeagueChapter)} className="flex-1 rounded bg-[#ff5500] px-3 py-3 text-sm font-bold text-[#0B0D10]">NEXT RIVAL →</button>:<button data-testid="retry-league-session" onClick={resetPracticeSession} className="flex-1 rounded bg-[#ff5500] px-3 py-3 text-sm font-bold text-[#0B0D10]">{session.won?"REPLAY CHAPTER":"NEW LEAGUE SESSION"}</button>}
-                <button onClick={()=>setShowLeague(true)} className="rounded border border-white/15 px-3 text-xs font-bold text-slate-200">LEAGUE</button>
-              </div>}
-              {isArcade&&<p className="mt-2 text-sm text-slate-300" data-testid="arcade-result-detail">{session.won?"Destination reached.":"Destination not reached."} {retriesLeft}/3 retries left.</p>}
-              {!isArcade&&!session.won && <p className="mt-2 text-sm text-slate-300">Best position: {Math.min(16,...session.attempts.map(a=>a.position))}/16. You can still practice without using daily tries.</p>}
-              {winningAttempt && (
-                <div
-                  data-testid="nearmiss-summary"
-                  className="mt-2 flex flex-wrap items-center gap-2 font-mono text-xs text-[#FFB020]"
-                >
-                  <span>
-                    ⚡ {winningAttempt.nearMissCount ?? 0}{" "}
-                    {(winningAttempt.nearMissCount ?? 0) === 1 ? "near-miss" : "near-misses"}
-                  </span>
-                  {winningAttempt.closestShaveMeters !== null &&
-                    winningAttempt.closestShaveMeters !== undefined && (
-                      <span className="text-slate-300">
-                        · {Math.max(1, Math.round(winningAttempt.closestShaveMeters * 100))}cm shave
-                        {winningAttempt.closestShaveCarId
-                          ? ` (Car #${winningAttempt.closestShaveCarId})`
-                          : ""}
-                      </span>
-                    )}
-                </div>
-              )}
-
-              <pre
-                data-testid="share-card-preview"
-                className="mt-4 overflow-x-auto rounded border border-white/[0.08] bg-[#080A0D] p-3.5 font-mono text-xs leading-relaxed text-slate-200"
-              >
-                {shareText}
-              </pre>
-
-              {session.attempts.some((a) => a.rleInputs) && (
-                <button
-                  type="button"
-                  data-testid="open-swarm-btn"
-                  onClick={() => setShowSwarmModal(true)}
-                  className="mt-3 w-full rounded border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 font-mono text-[11px] font-bold tracking-[0.14em] text-emerald-300 transition hover:bg-emerald-500/25"
-                >
-                  ▶ WATCH SWARM REPLAY &amp; SAVE CLIP
-                </button>
-              )}
-
-              {(drillAttempt||failedAttempt)&&<div className="mt-2 flex gap-2">
-                {drillAttempt&&<button type="button" data-testid="second-chance-btn" onClick={openDrill} className="flex-1 rounded border border-[#FFB020]/50 bg-[#FFB020]/10 p-2 text-xs font-bold text-[#FFB020]">SECOND CHANCE</button>}
-                {failedAttempt&&<button type="button" data-testid="pit-wall-btn" onClick={openPit} className="flex-1 rounded border border-cyan-400/40 bg-cyan-500/10 p-2 text-xs font-bold text-cyan-200">PIT WALL</button>}
-              </div>}
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  data-testid="copy-share-btn"
-                  onClick={copyShareCard}
-                  className={`flex-1 rounded px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] transition ${session.won?"bg-[#FF5500] text-[#0B0D10] hover:bg-[#ff6a1f]":"border border-white/15 bg-[#161a22] text-slate-200 hover:bg-white/10"}`}
-                >
-                  {copiedCard ? "COPIED CARD" : "COPY SHARE CARD"}
-                </button>
-                {challengeUrl && (
-                  <button
-                    type="button"
-                    data-testid="copy-challenge-btn"
-                    onClick={copyChallengeLink}
-                    className="flex-1 rounded border border-cyan-400/50 bg-cyan-500/15 px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-cyan-300 transition hover:bg-cyan-500/25"
-                  >
-                    {copiedLink ? "LINK COPIED" : "COPY CHALLENGE LINK"}
-                  </button>
-                )}
-                {mode.kind === "practice" || isFreePractice || isArcade ? (
-                  <button
-                    type="button"
-                    onClick={resetPracticeSession}
-                    className="rounded border border-white/15 bg-[#161a22] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-slate-200 hover:bg-white/10"
-                  >
-                    {isArcade?"PLAY AGAIN":"REPLAY"}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => switchMode(getFreePracticeMode(track.id))}
-                    className={`rounded px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] ${!session.won?"bg-[#FF5500] text-[#0B0D10] hover:bg-[#ff6a1f]":"border border-white/15 bg-[#161a22] text-slate-200 hover:bg-white/10"}`}
-                  >
-                    FREE PRACTICE
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
+          <span data-testid="gauntlet-sector" className="text-xs font-bold text-[#FFB020]">S{g.sector}</span>
+          <span data-testid="gauntlet-score" className="text-sm font-bold text-white">{g.score.toLocaleString("en-US")}</span>
+          {g.combo > 1 && <span data-testid="gauntlet-combo" className="rounded border border-yellow-300/50 bg-yellow-400/15 px-1.5 text-[11px] font-bold text-yellow-300">×{g.combo}</span>}
+        </div> : <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
+          <Metric label={isArcade ? "REACH FINISH" : "FINISH FIRST"} bordered={false}>
+            <span data-testid="hud-position" className={`text-sm font-bold ${hud.position===1 ? "text-emerald-400" : "text-white"}`}>POSITION {hud.position}/16</span>
+          </Metric>
+          <Metric label={isArcade ? "RETRIES" : isFreePractice ? "PRACTICE" : "ATTEMPTS"}>
+            <span data-testid="hud-attempts" className="text-sm font-bold text-[#FFB020]">{attemptText}</span>
+          </Metric>
+          <Metric label="COURSE">
+            <span data-testid="hud-turn" className="text-sm font-bold text-slate-200">TURN {turnIndex}/{turnCount}</span>
+            {stage && <span data-testid="hud-level" className="text-[10px] font-bold text-amber-300">LEVEL {stage.level}/3 · {stage.name}</span>}
+          </Metric>
+          <span data-testid="hud-time" className="hidden text-xs font-semibold text-slate-400 sm:inline">{hud.time.toFixed(2)}s</span>
+          {challengerGhost && <span data-testid="challenger-badge" className="inline-flex items-center gap-1 rounded border border-cyan-400/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
+            vs. {(challengerGhost.finishTime ?? 0).toFixed(2)}s Ghost
+            {!isDriving && <button type="button" aria-label="Clear challenger ghost" onClick={clearChallenger}>×</button>}
+          </span>}
+        </div>}
       </div>
+      <nav data-testid="hud-controls" aria-label="Track modes" className={`flex max-w-full flex-wrap items-center gap-1 ${isDriving || gantry.kind !== "idle" ? "hidden" : ""}`}>
+        {nav.map(item => <GameButton key={item.label} data-testid={item.id} compact tone={item.active ? item.tone : "neutral"} onClick={item.click}>{item.label}</GameButton>)}
+        {!isGauntlet && <GameButton data-testid="ghosts-toggle-btn" compact tone={showGhosts ? "green" : "neutral"} onClick={()=>setShowGhosts(value=>!value)}>GHOSTS: {showGhosts ? "ON" : "OFF"}</GameButton>}
+        <GameButton compact aria-label={muted ? "Unmute audio" : "Mute audio"} onClick={toggleMute}>{muted ? "MUTE" : "AUDIO"}</GameButton>
+      </nav>
+      {!g && <div data-testid="race-progress" aria-label={`Race progress ${Math.round(hud.progress*100)} percent`} className="flex h-1 w-full overflow-hidden rounded bg-white/10" role="progressbar" aria-valuenow={Math.round(hud.progress*100)} aria-valuemin={0} aria-valuemax={100}>
+        {(track.sectors ?? [{startS:0,endS:track.finishS}]).map((sector, i) => {
+          const length = sector.endS - sector.startS;
+          const progress = Math.max(0, Math.min(1, (hud.progress*track.finishS - sector.startS)/length));
+          return <div key={i} className="relative mr-px h-full bg-white/10" style={{width:`${length/track.finishS*100}%`}}>
+            <div className="h-full bg-[#FFB020]" style={{width:`${progress*100}%`}}/>
+          </div>;
+        })}
+      </div>}
+    </header>
 
-      {showLeague&&<LeagueModal progress={leagueProgress} onSelect={enterLeague} onClose={()=>setShowLeague(false)}/>}
-      {drill&&<SecondChanceModal drill={drill} options={{quality:visualQuality,reducedMotion}} onClose={()=>setDrill(null)}/>}
-      {pitPanel&&<PitWallModal link={pitPanel.link} invite={pitPanel.invite} options={{quality:visualQuality,reducedMotion}} onClose={closePit}/>}
-      {experimentError&&<div role="alert" className="absolute inset-x-0 bottom-24 z-40 flex justify-center px-3"><div className="flex items-center gap-2 rounded bg-[#15202a] p-3 text-sm text-slate-200">{experimentError}<button onClick={()=>setExperimentError(null)} className="p-1 text-white">✕</button></div></div>}
-
-      {/* 12-Circuit Championship Modal */}
-      {showTourModal && (
-        <ChampionshipModal
-          progress={championship}
-          activeTrackId={mode.trackId}
-          isDailyActive={mode.kind === "daily"}
-          onSelectCircuit={(id) => switchMode(getPracticeMode(id))}
-          onClose={() => setShowTourModal(false)}
-        />
-      )}
-
-      {/* Swarm Replay + 8s Clip Export Modal */}
-      {showSwarmModal && (
-        <SwarmReplayModal
-          mode={mode}
-          session={session}
-          renderOptions={{quality:visualQuality,reducedMotion}}
-          onClose={() => setShowSwarmModal(false)}
-        />
-      )}
-
-      {/* Machined Capacitive Mobile Touch Paddles */}
+    <div className="relative flex-1 overflow-hidden bg-[#14202a]">
+      <canvas ref={canvasRef} data-testid="game-canvas" className="mx-auto block h-full w-full max-w-[960px] touch-none"/>
+      {launchCallout && <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center">
+        <span data-testid="launch-callout" className={`rounded border px-3 py-1 font-mono text-xs font-bold ${launchCallout.includes("PERFECT") ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200" : "border-[#FF3B30]/60 bg-[#FF3B30]/20 text-[#FF3B30]"}`}>{launchCallout}</span>
+      </div>}
+      {screen === "gantry" && <div data-testid="f1-gantry" onPointerDown={handleLaunchReaction} className="absolute inset-x-0 top-28 z-30 flex justify-center px-4 sm:top-16">
+        <div className="rounded-lg border border-white/15 bg-[#0E1116]/95 px-6 py-4 shadow-2xl">
+          <div className="flex items-center gap-3">
+            {[1,2,3,4,5].map(pod => <div key={pod} className="flex h-10 w-10 items-center justify-center rounded border border-white/10 bg-[#080A0D]">
+              <span className={`h-6 w-6 rounded-full ${gantry.kind==="counting" && pod<=gantry.lit ? "bg-[#FF2A3B] shadow-[0_0_18px_rgba(255,42,59,0.95)]" : gantry.kind==="go" ? "bg-emerald-400" : "bg-white/[0.06]"}`}/>
+            </div>)}
+          </div>
+          <p className="mt-2.5 text-center font-mono text-[10px] font-bold tracking-widest text-slate-400">{gantry.kind==="go" ? "LIGHTS OUT · TAP SPACE / ↑ NOW!" : "HOLD FOR LIGHTS OUT..."}</p>
+        </div>
+      </div>}
+      {screen === "launch" && <RaceCard launch>
+        <StatusLine tone={isGauntlet?"green":"amber"}
+          left={isGauntlet ? "ENDLESS SURVIVAL · 3 CHASSIS LIVES" : isArcade ? `3 RETRIES · ${track.countryCode}` : isFreePractice ? "FREE PRACTICE · UNLIMITED RETRIES" : `${attemptsLeft} TRIES LEFT · ${track.countryCode}`}
+          right={isGauntlet ? gauntletBest.bestScore > 0 ? `PB ${gauntletBest.bestScore.toLocaleString("en-US")}` : "12 SECTORS LOOP" : challengerGhost ? `VS ${(challengerGhost.finishTime??0).toFixed(2)}S GHOST` : session.unlockedChalkS > 0 ? "ROAD CLUES ACTIVE" : `${turnCount} TURN${turnCount===1?"":"S"}`}/>
+        <h2 className="mt-3 text-2xl font-bold tracking-tight text-white">{isGauntlet ? "Endless Night Gauntlet" : leagueChapter?.title ?? track.name}</h2>
+        <p className="mt-1 text-sm text-slate-400">{isGauntlet ? "Chain all 12 night circuits non-stop at escalating pace. Clear 3 clean sectors to repair +1 chassis life." : leagueChapter ? `${track.name} · ${leagueChapter.rival}` : track.subtitle}</p>
+        {leagueChapter && <div data-testid="league-lesson" className="mt-2 rounded border border-cyan-400/25 bg-cyan-500/5 p-2 text-xs text-cyan-100">
+          <span className="font-mono font-bold text-cyan-300">RIVAL BRIEF · {leagueChapter.rival}</span>
+          <p className="mt-1">{leagueChapter.lesson}</p>
+        </div>}
+        {!isGauntlet && <>
+          <div data-testid="race-objective" className="mt-3 rounded border border-[#FFB020]/25 bg-[#FFB020]/8 p-3">
+            <p className="text-lg font-extrabold text-white">{isArcade ? "Reach the finish. Race the pack." : "Start last. Finish first."}</p>
+            <p className="mt-1 text-sm text-amber-100">{isArcade ? "3 automatic retries." : isFreePractice ? "Unlimited tries." : `${attemptsLeft} of 6 tries left for the whole race.`} {turnCount>1 ? `${turnCount} linked turns.` : "One short corner."}</p>
+            <p className="mt-1 text-xs text-slate-300">{isArcade ? "Crash? Recover on the road and keep going. A fourth crash ends the race." : isFreePractice ? "Every crash leaves a clue. Practice never spends daily tries." : "A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
+            {hasReactivePack(mode) && <p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">{stage ? "Three levels: light traffic, defending rivals, then tighter turns. Your retries carry through." : "Rivals defend the side you approach. Watch their arrows, then take the open line."}</p>}
+          </div>
+          <TrackBadges track={track}/>
+        </>}
+        <GameButton data-testid="launch-btn" tone={isGauntlet?"green":"orange"} className="mt-4 w-full py-3" onClick={startGantrySequence}>
+          {isGauntlet ? "START GAUNTLET · SPACE" : isArcade ? "START RACE · SPACE" : isFreePractice ? "PRACTICE NOW · SPACE" : `RACE · TRY ${nextAttemptNumber} OF 6 (SPACE)`}
+        </GameButton>
+        <div className="mt-3 flex justify-between font-mono text-[10px] tracking-wider text-slate-400"><span>STEER: ← → / A D</span><span>BRAKE: ↓ / S</span></div>
+        {!isGauntlet && !isFreePractice && <button type="button" data-testid="practice-from-launch" onClick={()=>switchMode(getFreePracticeMode(track.id))} className="mt-2 w-full py-1.5 text-xs text-cyan-200">Not ready? Practice one corner without limits</button>}
+        <label className="mt-3 flex items-center justify-between border-t border-white/10 pt-3 font-mono text-[10px] tracking-widest text-slate-400">
+          VISUAL QUALITY
+          <select aria-label="Visual quality" data-testid="visual-quality" value={visualQuality} onChange={e=>{const value=e.currentTarget.value;if(value==="low"||value==="balanced"||value==="high")changeQuality(value);}} className="rounded border border-white/15 bg-[#16212a] px-2 py-1.5 text-slate-100">
+            <option value="low">PERFORMANCE</option><option value="balanced">BALANCED</option><option value="high">CINEMATIC</option>
+          </select>
+        </label>
+      </RaceCard>}
+      {screen === "review" && <div data-testid="incident-review" className="absolute inset-x-0 top-28 z-30 flex justify-center px-3 sm:top-20">
+        <div className="flex max-w-lg items-center gap-3 rounded border border-[#FFB020]/60 bg-[#111722]/95 px-3 py-2 shadow-xl">
+          <div><p className="font-mono text-[10px] font-bold text-[#FFB020]">LAST MOMENT · ½ SPEED</p><p className="text-xs text-slate-200">{hud.crash?.message}</p></div>
+          <GameButton data-testid="skip-review" onClick={endReview}>SKIP</GameButton>
+        </div>
+      </div>}
+      {screen === "incident" && <div className="absolute inset-x-0 top-32 z-20 flex justify-center px-3 sm:top-20">
+        <section data-testid="forensic-banner" className="w-full max-w-xl rounded-lg border border-[#FF3B30]/50 bg-[#0E1116]/95 p-4 shadow-2xl">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="font-mono text-[10px] font-bold tracking-wider text-[#FF3B30]">{hud.crash?.culpritArchetype==="pace" ? "FINISHED, NOT FIRST" : "CRASH RECORDED"} · {isFreePractice ? "UNLIMITED PRACTICE" : `${attemptsLeft} TRIES LEFT`}</p>
+              <p className="mt-1.5 font-mono text-sm font-semibold uppercase text-white">{hud.crash?.message}</p>
+              <p data-testid="incident-lesson" className="mt-1 text-xs text-slate-300">{incidentLesson(hud.crash)}</p>
+            </div>
+            <GameButton data-testid="next-attempt-btn" tone="orange" className="shrink-0" onClick={startGantrySequence}>{isFreePractice ? "TRY AGAIN" : `TRY ${nextAttemptNumber}/6`} · SPACE</GameButton>
+          </div>
+          {attemptTools(true)}
+        </section>
+      </div>}
+      {screen === "gauntlet-result" && g && <RaceCard testId="gauntlet-summary-modal">
+        <StatusLine tone="red" left="CHASSIS DESTROYED · 0/3 LIVES" right="GAUNTLET TELEMETRY"/>
+        <div className="mt-3 flex justify-between gap-2">
+          <div><p className="font-mono text-[10px] text-slate-400">TOTAL SCORE</p><h2 className="font-mono text-3xl font-bold text-white">{g.score.toLocaleString("en-US")}</h2></div>
+          <span className="font-mono text-xs text-emerald-300">{gauntletNewPb ? "NEW PB!" : `PB ${gauntletBest.bestScore.toLocaleString("en-US")}`}</span>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-2 font-mono">
+          {[
+            ["SECTORS CLEARED", `${g.sectorsCleared} (${g.furthestCircuitName})`],
+            ["SURVIVAL TIME", `${hud.time.toFixed(1)}s`],
+            ["OVERTAKES", g.totalOvertakes],
+            ["MAX STREAK", `×${g.maxCombo}`],
+          ].map(([label,value])=><div key={label} className="rounded border border-white/10 bg-[#131720] p-2.5">
+            <p className="text-[10px] text-slate-400">{label}</p><p className="text-xs font-bold text-white">{value}</p>
+          </div>)}
+        </div>
+        <pre data-testid="gauntlet-card-preview" className="mt-4 overflow-x-auto rounded border border-white/10 bg-[#080A0D] p-3 font-mono text-[11px] text-slate-200">{gauntletShareText}</pre>
+        <div className="mt-4 flex gap-2">
+          <GameButton data-testid="copy-gauntlet-btn" tone="orange" className="flex-1" onClick={copyShareCard}>{copiedCard ? "COPIED CARD" : "COPY GAUNTLET CARD"}</GameButton>
+          <GameButton data-testid="drive-again-btn" tone="green" className="flex-1" onClick={startGantrySequence}>DRIVE AGAIN (SPACE)</GameButton>
+        </div>
+      </RaceCard>}
+      {screen === "summary" && <RaceCard testId="summary-modal">
+        <StatusLine tone={session.won?"green":"red"} left={session.won?`CHECKERED FLAG · P${resultPosition}`:"SESSION COMPLETE · DNF"} right="TIMING SHEET"/>
+        <div className="mt-3 flex items-baseline justify-between gap-2">
+          <h2 className="text-2xl font-bold tracking-tight text-white">{resultTitle}</h2>
+          {medal && <span className={`font-mono text-xs font-bold ${medal.color}`}>{medal.label}</span>}
+        </div>
+        {mode.kind==="league" && <>
+          {session.won && <p className="mt-2 text-sm text-emerald-300" data-testid="league-win">{nextLeagueChapter!==null ? `${LEAGUE_CHAPTERS[nextLeagueChapter].title} unlocked!` : mode.chapter===LEAGUE_CHAPTERS.length-1 && leagueProgress[mode.chapter] ? "You beat the Night Final. Rival League complete!" : "First place! Finish earlier chapters to progress in the league."}</p>}
+          <div className="mt-3 flex gap-2">
+            {nextLeagueChapter!==null ? <GameButton data-testid="next-league-chapter" tone="orange" className="flex-1" onClick={()=>enterLeague(nextLeagueChapter)}>NEXT RIVAL →</GameButton> : <GameButton data-testid="retry-league-session" tone="orange" className="flex-1" onClick={resetPracticeSession}>{session.won ? "REPLAY CHAPTER" : "NEW LEAGUE SESSION"}</GameButton>}
+            <GameButton onClick={()=>setOverlay({kind:"league"})}>LEAGUE</GameButton>
+          </div>
+        </>}
+        {isArcade ? <p className="mt-2 text-sm text-slate-300" data-testid="arcade-result-detail">{session.won ? "Destination reached." : "Destination not reached."} {retriesLeft}/3 retries left.</p>
+          : !session.won && <p className="mt-2 text-sm text-slate-300">Best position: {Math.min(16,...session.attempts.map(a=>a.position))}/16. You can still practice without using daily tries.</p>}
+        {winningAttempt && <div data-testid="nearmiss-summary" className="mt-2 font-mono text-xs text-[#FFB020]">
+          ⚡ {winningAttempt.nearMissCount ?? 0} near-miss{winningAttempt.nearMissCount===1?"":"es"}
+          {winningAttempt.closestShaveMeters != null && <span className="text-slate-300"> · {Math.max(1,Math.round(winningAttempt.closestShaveMeters*100))}cm shave {winningAttempt.closestShaveCarId && `(Car #${winningAttempt.closestShaveCarId})`}</span>}
+        </div>}
+        <pre data-testid="share-card-preview" className="mt-4 overflow-x-auto rounded border border-white/10 bg-[#080A0D] p-3 font-mono text-xs text-slate-200">{shareText}</pre>
+        {session.attempts.some(a=>a.rleInputs) && <GameButton data-testid="open-swarm-btn" tone="green" className="mt-3 w-full" onClick={()=>setOverlay({kind:"swarm"})}>▶ WATCH SWARM REPLAY &amp; SAVE CLIP</GameButton>}
+        {attemptTools()}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <GameButton data-testid="copy-share-btn" tone={session.won?"orange":"neutral"} className="flex-1" onClick={copyShareCard}>{copiedCard ? "COPIED CARD" : "COPY SHARE CARD"}</GameButton>
+          {challengeUrl && <GameButton data-testid="copy-challenge-btn" tone="cyan" className="flex-1" onClick={copyChallengeLink}>{copiedLink ? "LINK COPIED" : "COPY CHALLENGE LINK"}</GameButton>}
+          <GameButton tone={!retryMode&&!session.won?"orange":"neutral"} onClick={retryMode ? resetPracticeSession : ()=>switchMode(getFreePracticeMode(track.id))}>{isArcade ? "PLAY AGAIN" : retryMode ? "REPLAY" : "FREE PRACTICE"}</GameButton>
+        </div>
+      </RaceCard>}
+    </div>
+    {overlay?.kind==="league" && <LeagueModal progress={leagueProgress} onSelect={enterLeague} onClose={()=>setOverlay(null)}/>}
+    {overlay?.kind==="drill" && <SecondChanceModal drill={overlay.drill} options={activeOptions} onClose={()=>setOverlay(null)}/>}
+    {overlay?.kind==="pit" && <PitWallModal link={overlay.link} invite={overlay.invite} options={activeOptions} onClose={closePit}/>}
+    {overlay?.kind==="tour" && <ChampionshipModal progress={championship} activeTrackId={mode.trackId} isDailyActive={mode.kind==="daily"} onSelectCircuit={id=>switchMode(getPracticeMode(id))} onClose={()=>setOverlay(null)}/>}
+    {overlay?.kind==="swarm" && <SwarmReplayModal mode={mode} session={session} renderOptions={activeOptions} onClose={()=>setOverlay(null)}/>}
+    {experimentError && <div role="alert" className="absolute inset-x-0 bottom-24 z-40 flex justify-center px-3"><div className="flex items-center gap-2 rounded bg-[#15202a] p-3 text-sm text-slate-200">{experimentError}<button onClick={()=>setExperimentError(null)} className="p-1 text-white">✕</button></div></div>}
       <div className="z-20 grid grid-cols-3 gap-2 border-t border-white/[0.08] bg-[#0E1116] p-2.5 sm:hidden">
-        <button
-          type="button"
-          aria-label="Steer Left"
-          onPointerDown={() => {
-            inputRef.current.left = true;
-            if (simRef.current.status === "ready" && gantryPhaseRef.current === "idle") {
-              startGantrySequence();
-            }
-          }}
-          onPointerUp={() => {
-            inputRef.current.left = false;
-          }}
-          onPointerLeave={() => {
-            inputRef.current.left = false;
-          }}
-          onPointerCancel={() => {
-            inputRef.current.left = false;
-          }}
-          className="touch-none rounded border border-white/10 bg-[#151922] py-4 font-mono text-xs font-bold tracking-widest text-slate-200 active:border-[#FFB020] active:bg-[#FFB020]/20 active:text-[#FFB020]"
-        >
-          ◄ STEER
-        </button>
-        <button
-          type="button"
-          aria-label="Brake"
-          onPointerDown={() => {
-            inputRef.current.brake = true;
-          }}
-          onPointerUp={() => {
-            inputRef.current.brake = false;
-          }}
-          onPointerLeave={() => {
-            inputRef.current.brake = false;
-          }}
-          onPointerCancel={() => {
-            inputRef.current.brake = false;
-          }}
-          className="touch-none rounded border border-[#FF3B30]/35 bg-[#FF3B30]/10 py-4 font-mono text-xs font-bold tracking-widest text-[#FF3B30] active:bg-[#FF3B30] active:text-white"
-        >
-          BRAKE
-        </button>
-        <button
-          type="button"
-          aria-label="Steer Right"
-          onPointerDown={() => {
-            inputRef.current.right = true;
-            if (simRef.current.status === "ready" && gantryPhaseRef.current === "idle") {
-              startGantrySequence();
-            }
-          }}
-          onPointerUp={() => {
-            inputRef.current.right = false;
-          }}
-          onPointerLeave={() => {
-            inputRef.current.right = false;
-          }}
-          onPointerCancel={() => {
-            inputRef.current.right = false;
-          }}
-          className="touch-none rounded border border-white/10 bg-[#151922] py-4 font-mono text-xs font-bold tracking-widest text-slate-200 active:border-cyan-400 active:bg-cyan-500/20 active:text-cyan-300"
-        >
-          STEER ►
-        </button>
+        {PADDLES.map(({key, label, accessible}) => {
+          const release = () => { inputRef.current[key] = false; };
+          return <button key={key} type="button" aria-label={accessible}
+            onPointerDown={e => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              inputRef.current[key] = true;
+              if (key !== "brake" && simRef.current.status === "ready" && gantryRef.current.kind === "idle") startGantrySequence();
+            }}
+            onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}
+            className={`touch-none rounded border py-4 font-mono text-xs font-bold tracking-widest ${key === "brake"
+              ? "border-[#FF3B30]/35 bg-[#FF3B30]/10 text-[#FF3B30] active:bg-[#FF3B30] active:text-white"
+              : "border-white/10 bg-[#151922] text-slate-200 active:border-[#FFB020] active:bg-[#FFB020]/20 active:text-[#FFB020]"}`}>
+            {label}
+          </button>;
+        })}
       </div>
     </main>
-  );
 }

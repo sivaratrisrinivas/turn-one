@@ -1,4 +1,6 @@
-import type { GameMode, OilPatch, RaceSector, TrackDef, TrackId, TrackSample } from "./types.ts";
+import type { GameMode, RaceSector, TrackDef, TrackId, TrackSample } from "./types.ts";
+import { stageForTurn } from "./raceStages.ts";
+import { DAILY_RULES, type DailyRoute } from "./dailyRules.ts";
 import { hashString } from "./prng.ts";
 
 const EPOCH_UTC = Date.UTC(2026, 11, 26); // 2026-12-26 = TURN ONE #1
@@ -9,27 +11,10 @@ function smoothBump(s: number, center: number, halfSpan: number): number {
   return 0.5 * (1 + Math.cos(Math.PI * x));
 }
 
-interface TrackBlueprint {
-  id: TrackId;
-  order: number;
-  countryCode: string;
-  name: string;
-  subtitle: string;
-  finishS: number;
-  grip: number;
-  isWet: boolean;
-  streetWalls: boolean;
-  wallName?: string;
-  oilPatch?: OilPatch;
-  hasChainReaction: boolean;
-  parTimeMs: number;
-  brakingZoneStartS: number;
-  brakingZoneEndS: number;
-  apexS: number;
+type TrackBlueprint = Omit<TrackDef, "samples" | "sampleStep" | "minS"> & {
   curvatureFn: (s: number) => number;
   halfWidthFn: (s: number) => number;
-  sectors?: readonly RaceSector[];
-}
+};
 
 function buildTrack(bp: TrackBlueprint): TrackDef {
   const minS = -60;
@@ -84,28 +69,8 @@ function buildTrack(bp: TrackBlueprint): TrackDef {
     });
   }
 
-  return {
-    id: bp.id,
-    order: bp.order,
-    countryCode: bp.countryCode,
-    name: bp.name,
-    subtitle: bp.subtitle,
-    finishS: bp.finishS,
-    grip: bp.grip,
-    isWet: bp.isWet,
-    streetWalls: bp.streetWalls,
-    wallName: bp.wallName,
-    oilPatch: bp.oilPatch,
-    hasChainReaction: bp.hasChainReaction,
-    parTimeMs: bp.parTimeMs,
-    brakingZoneStartS: bp.brakingZoneStartS,
-    brakingZoneEndS: bp.brakingZoneEndS,
-    apexS: bp.apexS,
-    samples,
-    sampleStep: step,
-    minS,
-    sectors: bp.sectors,
-  };
+  const {curvatureFn, halfWidthFn, ...metadata} = bp;
+  return {...metadata, samples, sampleStep: step, minS};
 }
 
 const BLUEPRINTS: TrackBlueprint[] = [
@@ -338,14 +303,9 @@ const BLUEPRINTS: TrackBlueprint[] = [
   },
 ];
 
-const TRACK_CACHE: Record<TrackId, TrackDef> = Object.fromEntries(
-  BLUEPRINTS.map((bp) => [bp.id, buildTrack(bp)])
-) as Record<TrackId, TrackDef>;
+const TRACK_CACHE = new Map(BLUEPRINTS.map(bp => [bp.id, buildTrack(bp)]));
 
 export const CHAMPIONSHIP_TRACK_IDS: TrackId[] = BLUEPRINTS.map((b) => b.id);
-
-// Alias for legacy callers
-export const PRACTICE_TRACK_IDS: TrackId[] = CHAMPIONSHIP_TRACK_IDS;
 
 const LEGACY_TRACK_MAP: Record<string, TrackId> = {
   "hairpin-squeeze": "spa-la-source",
@@ -353,13 +313,16 @@ const LEGACY_TRACK_MAP: Record<string, TrackId> = {
 };
 
 export function normalizeTrackId(id: string): TrackId {
-  if (id in TRACK_CACHE) return id as TrackId;
+  const known = BLUEPRINTS.find(blueprint => blueprint.id === id);
+  if (known) return known.id;
   if (id in LEGACY_TRACK_MAP) return LEGACY_TRACK_MAP[id];
   return "monza-t1";
 }
 
 export function getTrack(id: TrackId | string): TrackDef {
-  return TRACK_CACHE[normalizeTrackId(id)];
+  const track = TRACK_CACHE.get(normalizeTrackId(id));
+  if (!track) throw new Error("Unknown track");
+  return track;
 }
 
 // A daily circuit keeps the original corner, then adds two continuous, differently
@@ -405,10 +368,13 @@ function buildExtendedTrack(trackId: TrackId): TrackDef {
 
 // The full-length daily retains the opening corner and adds nine connected
 // sections. Alternating S bends continue along the post-opening heading.
-const enduranceCache=new Map<TrackId,TrackDef>();
-function buildEnduranceTrack(trackId:TrackId):TrackDef {
-  const cached=enduranceCache.get(trackId);if(cached)return cached;
-  const bp=BLUEPRINTS.find(b=>b.id===trackId)!;
+const enduranceCache = new Map<string, TrackDef>();
+function buildEnduranceTrack(trackId: TrackId, progressive = false): TrackDef {
+  const key = `${trackId}:${progressive}`;
+  const cached = enduranceCache.get(key);
+  if (cached) return cached;
+  const bp = BLUEPRINTS.find(b => b.id === trackId);
+  if (!bp) throw new Error("Unknown daily circuit");
   const first=bp.finishS;
   const sections=Array.from({length:9},(_,i)=>{
     const startS=first+i*440,apexS=startS+145+(i%3)*15;
@@ -416,10 +382,10 @@ function buildEnduranceTrack(trackId:TrackId):TrackDef {
       startS,endS:startS+440,apexS,targetV:bp.isWet?49+(i%3)*2:53+(i%3)*2};
   });
   const sectors:RaceSector[]=[{name:"Opening corner",startS:0,endS:first,apexS:bp.apexS,targetV:bp.isWet?49:53},...sections];
-  const finish=sections.at(-1)!.endS;
+  const finish = first + 9 * 440;
   const initial=Math.sign(bp.curvatureFn(bp.apexS))||1;
   const t=buildTrack({...bp,
-    name:bp.name+" · Grand Race",subtitle:"Ten linked turns · fight through the pack to the finish",
+    name:bp.name+" · Grand Race",subtitle: progressive ? "Three difficulty levels · ten linked turns" : "Ten linked turns · fight through the pack to the finish",
     finishS:finish,parTimeMs:Math.round(finish/62*1000),sectors,
     curvatureFn:s=>{
       if(s<=first)return bp.curvatureFn(s);
@@ -427,30 +393,26 @@ function buildEnduranceTrack(trackId:TrackId):TrackDef {
       if(!sector)return 0;
       const dir=initial*(i%2===0?-1:1);
       const span=[78,48,65][i%3],amp=[.0088,.014,.011][i%3];
-      return dir*amp*(smoothBump(s,sector.apexS,span)-smoothBump(s,sector.apexS+2*span+6,span));
+      const scale = progressive ? stageForTurn(i+2).curveScale : 1;
+      return dir*amp*scale*(smoothBump(s,sector.apexS,span)-smoothBump(s,sector.apexS+2*span+6,span));
     },
     halfWidthFn:s=>{
       if(s<=first)return bp.halfWidthFn(s);
       const i=Math.floor((s-first)/440),sector=sections[i];
       const transition=Math.min(1,(s-first)/42);
-      const width=sector?11.4-1.1*smoothBump(s,sector.apexS+50,115):11.4;
+      const narrowing = progressive ? stageForTurn(i+2).widthLoss : 0;
+      const width=sector?11.4-(1.1+narrowing)*smoothBump(s,sector.apexS+50,115):11.4;
       return bp.halfWidthFn(first)*(1-transition)+width*transition;
     }
   });
-  enduranceCache.set(trackId,t);return t;
+  enduranceCache.set(key,t);return t;
 }
+
+const TRACK_BUILDERS = { single: getTrack, three: buildExtendedTrack, grand: buildEnduranceTrack, progressive: (id: TrackId) => buildEnduranceTrack(id, true) };
 
 export function getModeTrack(mode: GameMode): TrackDef {
-  if(mode.kind==="daily"&&(mode.route==="endurance"||mode.route==="arcade"))return buildEnduranceTrack(mode.trackId);
-  return (mode.kind === "daily" && mode.route !== "classic") || (mode.kind === "league" && mode.chapter===4)
-    ? buildExtendedTrack(mode.trackId)
-    : getTrack(mode.trackId);
-}
-
-export function getTurnIndex(track: TrackDef, s: number): number {
-  const sectors=track.sectors;
-  if (!sectors) return 1;
-  return sectors.findIndex(sector=>s<sector.endS)+1 || sectors.length;
+  const layout = mode.kind === "daily" ? DAILY_RULES[mode.route].layout : mode.kind === "league" && mode.chapter === 4 ? "three" : "single";
+  return TRACK_BUILDERS[layout](mode.trackId);
 }
 
 export function sampleTrack(track: TrackDef, s: number): TrackSample {
@@ -496,7 +458,7 @@ export function getTodayDateStr(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function getDailyMode(dateStr: string, route: "classic" | "three-turn" | "reactive" | "endurance" | "arcade" = "arcade"): GameMode {
+export function getDailyMode(dateStr: string, route: DailyRoute = "progressive"): Extract<GameMode, {kind: "daily"}> {
   const [y, m, d] = dateStr.split("-").map(Number);
   const utc = Date.UTC(y, (m || 1) - 1, d || 1);
   const dayNumber = Math.max(1, Math.floor((utc - EPOCH_UTC) / 86400000) + 1);
@@ -507,7 +469,7 @@ export function getDailyMode(dateStr: string, route: "classic" | "three-turn" | 
     dateStr,
     dayNumber,
     trackId,
-    seed: route === "classic" ? `daily-${dateStr}` : (route==="endurance"||route==="arcade") ? `daily-${dateStr}-endurance-v1` : `daily-${dateStr}-three-turn-v1`,
+    seed: `daily-${dateStr}${DAILY_RULES[route].seedSuffix}`,
     route,
   };
 }
