@@ -1,20 +1,21 @@
 """Exercise actual production app quality settings, crash/retry and mobile controls.
 Run the Next.js build on port 3097, then CHROMIUM_PATH=/path/to/chromium python scripts/visual_browser.py.
 """
-import os
+import os,json,subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 BASE=os.environ.get("BASE","http://127.0.0.1:3097")
 OUT=Path(os.environ.get("AUDIT_OUT","/tmp/turn-one-captures"))
 OUT.mkdir(parents=True,exist_ok=True)
+LEGACY=BASE+"/?ghost="+json.loads(subprocess.check_output(["node","scripts/grand_fixture.ts"],text=True))["ghost"]
 
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH","/usr/bin/google-chrome"),args=["--no-sandbox","--disable-dev-shm-usage"])
     page=browser.new_page(viewport={"width":1366,"height":768})
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
-    page.goto(BASE)
+    page.goto(LEGACY)
     quality=page.get_by_test_id("visual-quality")
     quality.wait_for()
     quality.select_option("low")
@@ -43,7 +44,7 @@ with sync_playwright() as p:
 
     page.emulate_media(reduced_motion="reduce")
     page.set_viewport_size({"width":390,"height":844})
-    page.goto(BASE)
+    page.goto(LEGACY)
     page.get_by_test_id("gauntlet-btn").click()
     page.get_by_test_id("launch-btn").wait_for()
     page.get_by_test_id("visual-quality").select_option("balanced")

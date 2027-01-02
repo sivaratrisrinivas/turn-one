@@ -1,0 +1,14 @@
+{
+  "three_recoveries_then_game_over": true,
+  "no_midrace_modals_or_gantry": true,
+  "time_keeps_advancing": [
+    0.9,
+    2.25,
+    3.6
+  ],
+  "play_again_reset": true,
+  "late_traffic_replay_seconds": 60,
+  "legacy_v6_session": true,
+  "mobile_touch": true,
+  "page_errors": []
+}

@@ -8,6 +8,7 @@ const CODEC_V3 = 3;
 const CODEC_V4 = 4;
 const CODEC_V5 = 5;
 const CODEC_V6 = 6;
+const CODEC_V7 = 7;
 const DATE_EPOCH_UTC = Date.UTC(2020, 0, 1);
 const LEGACY_MAX_TICKS = 1200;
 const SHORT_MAX_TICKS = 3600;
@@ -142,7 +143,8 @@ export function encodeGhostChallenge(
   inputs: number[],
   launchQuality: LaunchQuality = "normal"
 ): string {
-  const long=mode.kind==="daily"&&mode.route==="endurance";
+  const arcade=mode.kind==="daily"&&mode.route==="arcade";
+  const long=arcade||(mode.kind==="daily"&&mode.route==="endurance");
   const clippedInputs = inputs.slice(0,long?MAX_TICKS:SHORT_MAX_TICKS);
   const rle = rleEncodeInputs(clippedInputs);
   const raw = new Uint8Array(Math.ceil(clippedInputs.length/2));
@@ -162,7 +164,7 @@ export function encodeGhostChallenge(
   const buf = new Uint8Array(headerLen + data.length);
   let offset = 0;
 
-  buf[offset++] = long ? CODEC_V6 : mode.kind==="daily" && mode.route==="reactive" ? CODEC_V5 : mode.kind==="league" ? CODEC_V4 : isNew ? CODEC_V3 : CODEC_V2;
+  buf[offset++] = arcade?CODEC_V7:long ? CODEC_V6 : mode.kind==="daily" && mode.route==="reactive" ? CODEC_V5 : mode.kind==="league" ? CODEC_V4 : isNew ? CODEC_V3 : CODEC_V2;
   buf[offset++] = flags;
   if(long)buf[offset++]=(finishMs>>16)&255;
   buf[offset++] = (finishMs >> 8) & 0xff;
@@ -188,7 +190,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   let offset = 0;
   const version = bytes[offset++];
-  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3 && version !== CODEC_V4 && version !== CODEC_V5 && version !== CODEC_V6) return null;
+  if (version !== CODEC_V1 && version !== CODEC_V2 && version !== CODEC_V3 && version !== CODEC_V4 && version !== CODEC_V5 && version !== CODEC_V6 && version !== CODEC_V7) return null;
 
   const flags = bytes[offset++];
   const isPractice = (flags & 1) === 1;
@@ -196,7 +198,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
   if (freePractice && !isPractice) return null;
   if (version===CODEC_V3 && isPractice && !freePractice) return null;
   if (version===CODEC_V5 && (isPractice || (flags & 0x80) || ((flags >> 5) & 3) === 3)) return null;
-  if (version===CODEC_V6 && (isPractice || bytes.length<10 || ((flags >> 5) & 3) === 3)) return null;
+  if (version>=CODEC_V6 && (isPractice || bytes.length<10 || ((flags >> 5) & 3) === 3)) return null;
 
   let trackId: TrackId | undefined;
   let launchQuality: LaunchQuality = "normal";
@@ -213,7 +215,7 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
 
   if (!trackId) return null;
 
-  const hi=version===CODEC_V6?bytes[offset++]:0;
+  const hi=version>=CODEC_V6?bytes[offset++]:0;
   const finishTimeMs = (hi<<16) | (bytes[offset++] << 8) | bytes[offset++];
 
   let mode: GameMode;
@@ -228,16 +230,16 @@ export function decodeGhostChallenge(encoded: string): DecodedGhostChallenge | n
     if (bytes.length < 9) return null;
     const days = (bytes[offset++] << 8) | bytes[offset++];
     const dateStr = daysToDateStr(days);
-    mode = getDailyMode(dateStr,version===CODEC_V6?"endurance":version===CODEC_V5?"reactive":version===CODEC_V3?"three-turn":"classic");
-    if ((version===CODEC_V3 || version===CODEC_V5 || version===CODEC_V6) && mode.trackId!==trackId) return null;
+    mode = getDailyMode(dateStr,version===CODEC_V7?"arcade":version===CODEC_V6?"endurance":version===CODEC_V5?"reactive":version===CODEC_V3?"three-turn":"classic");
+    if ((version===CODEC_V3 || version===CODEC_V5 || version>=CODEC_V6) && mode.trackId!==trackId) return null;
   }
 
   const totalTicks = (bytes[offset++] << 8) | bytes[offset++];
-  if (totalTicks <= 0 || totalTicks > (version===CODEC_V6?MAX_TICKS:version>=CODEC_V3?SHORT_MAX_TICKS:LEGACY_MAX_TICKS)) return null;
+  if (totalTicks <= 0 || totalTicks > (version>=CODEC_V6?MAX_TICKS:version>=CODEC_V3?SHORT_MAX_TICKS:LEGACY_MAX_TICKS)) return null;
 
   const rleSlice = bytes.subarray(offset);
   let inputs:number[]|null;
-  if(version===CODEC_V6&&(flags&0x80)){
+  if(version>=CODEC_V6&&(flags&0x80)){
     if(rleSlice.length!==Math.ceil(totalTicks/2)||(totalTicks%2 && (rleSlice.at(-1)!&0xf0)))return null;
     inputs=Array.from({length:totalTicks},(_,i)=>(rleSlice[i>>1]>>((i&1)*4))&15);
   }else inputs=rleDecodeInputs(rleSlice,totalTicks);

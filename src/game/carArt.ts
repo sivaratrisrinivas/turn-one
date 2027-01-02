@@ -9,13 +9,13 @@ const PALETTE:Record<Archetype,string>={
   "spinout-hazard":"#cc71c9",
   "clean-leader":"#91cf58",
 };
-function sprite(archetype:Archetype|"player",boost:boolean):Sprite{
+function sprite(archetype:Archetype|"player"|"traffic",boost:boolean):Sprite{
   const key=archetype+":"+boost;const old=sprites.get(key);if(old)return old;
   // Original pixel artwork: 23×12 cells at five pixels per world metre.
   const canvas=document.createElement("canvas");canvas.width=23;canvas.height=12;
   const c=canvas.getContext("2d");
   if(c){
-    const player=archetype==="player",body=player?"#ee4c3b":PALETTE[archetype];
+    const player=archetype==="player",body=player?"#ee4c3b":archetype==="traffic"?"#a8aeb9":PALETTE[archetype];
     const ink="#182637",glass="#25465d",light="#b4ebdf",trim=player?"#fff2c9":"#e6efbf";
     // Stepped silhouette, wheels and shadow-side body. Nose is +x.
     c.fillStyle=ink;
@@ -37,7 +37,7 @@ function sprite(archetype:Archetype|"player",boost:boolean):Sprite{
   }
   const s={canvas,x:-2.3,y:-1.2,w:4.6,h:2.4};sprites.set(key,s);return s;
 }
-export function drawCarBody(ctx:CanvasRenderingContext2D,_body:string,_accent:string,archetype:Archetype|"player",braking:boolean,boost:boolean,_light:number):void{
+export function drawCarBody(ctx:CanvasRenderingContext2D,_body:string,_accent:string,archetype:Archetype|"player"|"traffic",braking:boolean,boost:boolean,_light:number):void{
   const s=sprite(archetype,boost);ctx.save();ctx.imageSmoothingEnabled=false;ctx.drawImage(s.canvas,s.x,s.y,s.w,s.h);
   if(braking){
     ctx.fillStyle="#ff3528";ctx.fillRect(-2.1,-.6,.4,.4);ctx.fillRect(-2.1,.2,.4,.4);

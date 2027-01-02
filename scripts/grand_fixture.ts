@@ -4,7 +4,7 @@ import { stepSimulation } from "../src/game/engine.ts";
 import { encodeGhostChallenge } from "../src/game/ghostCodec.ts";
 import { pitUrl } from "../src/game/pitWall.ts";
 import { driveToWin } from "../tests/referenceDriver.ts";
-const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+const mode=getDailyMode("2027-01-02","endurance"),win=driveToWin(mode);
 const fail=reconstructRun(mode,win.recordedInputs.slice(0,Math.floor(65.2*60)),"normal");
 while(fail.status==="running"&&fail.tick<win.tick+180)stepSimulation(fail,{left:true,right:false,brake:true});
 if(fail.status!=="crashed"||fail.time<65.535)throw Error("Late crash fixture invalid");

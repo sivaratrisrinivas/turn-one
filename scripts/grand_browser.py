@@ -10,7 +10,7 @@ with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH","/tmp/chromium"),args=["--no-sandbox","--disable-dev-shm-usage"])
     ctx=browser.new_context(viewport={"width":1366,"height":768},reduced_motion="reduce")
     page=ctx.new_page();errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
-    page.goto(base)
+    page.goto(base+"/?ghost="+fixture["ghost"])
     expect(page.get_by_test_id("hud-turn")).to_have_text("TURN 1/10")
     expect(page.get_by_test_id("race-objective")).to_contain_text("10 linked turns.")
     expect(page.get_by_test_id("hud-attempts")).to_have_text("TRY 1/6")

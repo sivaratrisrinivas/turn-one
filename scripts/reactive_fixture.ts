@@ -10,4 +10,5 @@ const failed=reconstructRun(mode,win.recordedInputs,"normal",tick);
 while(failed.status==="running"&&failed.tick<tick+240)stepSimulation(failed,{left:true,right:false,brake:false});
 if(failed.status!=="crashed")throw Error("Expected a genuine terminal failure");
 const pit=encodeGhostChallenge(mode,failed.time,failed.recordedInputs);
-console.log(JSON.stringify({pit,tick,move,failedTick:failed.tick}));
+const old=getDailyMode("2027-01-08","three-turn"),oldWin=driveToWin(old);
+console.log(JSON.stringify({pit,tick,move,failedTick:failed.tick,ghost:encodeGhostChallenge(mode,win.time,win.recordedInputs),legacyGhost:encodeGhostChallenge(old,oldWin.time,oldWin.recordedInputs),legacyDate:"2027-01-08"}));

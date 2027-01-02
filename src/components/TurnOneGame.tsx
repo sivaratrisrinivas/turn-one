@@ -42,6 +42,7 @@ import {
 } from "@/game/share";
 import { hashString } from "@/game/prng";
 import { renderSimulation } from "@/game/renderer";
+import {ARCADE_RETRIES} from "@/game/arcade";
 import {createIncidentReview,incidentLesson,rememberReviewFrame,reviewDuration,reviewFrame,type IncidentReview} from "@/game/incidentReview";
 import { DEFAULT_RENDER_OPTIONS, QUALITY_DPR, type RenderOptions, type VisualQuality } from "@/game/circuitArt";
 import { TurnOneAudio } from "@/game/audio";
@@ -81,6 +82,7 @@ interface HudSnapshot {
   nearMissCount: number;
   boostActive: boolean;
   gauntlet: GauntletState | null;
+  retriesLeft: number | null;
 }
 
 type GantryPhase = "idle" | "counting" | "go";
@@ -155,6 +157,7 @@ export default function TurnOneGame() {
     nearMissCount: 0,
     boostActive: false,
     gauntlet: null,
+    retriesLeft: ARCADE_RETRIES,
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -184,6 +187,7 @@ export default function TurnOneGame() {
   const track = useMemo(() => getModeTrack(mode), [mode]);
   const totalMedals = useMemo(() => countTotalMedals(championship), [championship]);
   const isGauntlet = mode.kind === "gauntlet";
+  const isArcade=mode.kind==="daily"&&mode.route==="arcade";
   const isFreePractice = mode.kind === "free-practice";
   const leagueChapter=mode.kind==="league"?LEAGUE_CHAPTERS[mode.chapter]:null;
 
@@ -208,6 +212,7 @@ export default function TurnOneGame() {
       nearMissCount: sim.nearMissCount,
       boostActive: sim.player.boostTimer > 0,
       gauntlet: sim.gauntlet ? { ...sim.gauntlet } : null,
+      retriesLeft: sim.arcade?.retriesLeft??null,
     });
   }, []);
 
@@ -420,6 +425,7 @@ export default function TurnOneGame() {
     endReview();
     reviewFramesRef.current=[];
     clearGantryTimers();
+    if(mode.kind==="daily"&&mode.route==="arcade"){launchRunNow("normal");return;}
     jumpedEarlyRef.current = false;
     setLaunchCallout(null);
     setCopiedCard(false);
@@ -509,7 +515,7 @@ export default function TurnOneGame() {
       const cur = sessionRef.current;
       if (cur.completed) return;
 
-      const won = sim.status === "finished" && sim.position === 1;
+      const won = sim.status === "finished" && (sim.arcade!==null || sim.position === 1);
       const attemptNum = (cur.attempts.at(-1)?.attemptNumber ?? 0) + 1;
       const maxS = won ? sim.track.finishS : sim.player.s;
 
@@ -536,6 +542,7 @@ export default function TurnOneGame() {
         launchQuality: sim.launchQuality,
         crashScar,
         nearMissCount: sim.nearMissCount,
+        retriesLeft:sim.arcade?.retriesLeft,
         closestShaveMeters: sim.closestShaveMeters,
         closestShaveCarId: sim.closestShaveCarId,
       };
@@ -553,7 +560,7 @@ export default function TurnOneGame() {
         bestS: isNewBest ? maxS : cur.bestS,
         bestPath: isNewBest ? [...sim.pathHistory] : cur.bestPath,
         won: cur.won || won,
-        completed: cur.won || won || (mode.kind!=="free-practice" && attemptNum >= MAX_ATTEMPTS),
+        completed: Boolean(sim.arcade) || cur.won || won || (mode.kind!=="free-practice" && attemptNum >= MAX_ATTEMPTS),
       };
 
       sessionRef.current = nextSession;
@@ -647,12 +654,12 @@ export default function TurnOneGame() {
         const prevTick = sim.tick;
         const prevOvertakes = sim.overtakeEvents.length;
         const prevNearMisses = sim.nearMissEvents.length;
-        const prevDamages = sim.gauntlet?.damageEvents ?? 0;
+        const prevDamages = sim.gauntlet?.damageEvents ?? sim.arcade?.damageEvents ?? 0;
         const prevRepairs = sim.gauntlet?.repairEvents ?? 0;
 
         if (sim.status === "running" || sim.hitStopTimer > 0) {
           stepSimulation(sim, inputRef.current);
-          if (sim.tick!==prevTick && !sim.gauntlet) rememberReviewFrame(reviewFramesRef.current,sim);
+          if (sim.tick!==prevTick && !sim.gauntlet && !sim.arcade) rememberReviewFrame(reviewFramesRef.current,sim);
         }
 
         if (sim.overtakeEvents.length > prevOvertakes) {
@@ -665,7 +672,7 @@ export default function TurnOneGame() {
           audioRef.current?.playNearMiss(latest.streak);
         }
 
-        if (sim.gauntlet && sim.gauntlet.damageEvents > prevDamages && sim.status === "running") {
+        if ((sim.gauntlet?.damageEvents??sim.arcade?.damageEvents??0)>prevDamages && sim.status === "running") {
           audioRef.current?.playCrash();
           syncHudFromSim(sim);
         }
@@ -678,7 +685,7 @@ export default function TurnOneGame() {
         if (prevStatus === "running" && sim.status === "crashed") {
           if(sim.crash?.culpritArchetype==="pace")audioRef.current?.playFinish();
           else audioRef.current?.playCrash();
-          if(!sim.gauntlet && !renderOptionsRef.current.reducedMotion) {
+          if(!sim.gauntlet && !sim.arcade && !renderOptionsRef.current.reducedMotion) {
             const review=createIncidentReview(reviewFramesRef.current,sim);
             if(review){incidentReviewRef.current=review;setReviewing(true);}
           }
@@ -856,7 +863,8 @@ export default function TurnOneGame() {
   const isDriving = hud.status === "running" && gantryPhase === "idle";
   const turnCount = track.sectors?.length ?? 1;
   const turnIndex = getTurnIndex(track,hud.progress*track.finishS);
-  const attemptText = isFreePractice ? "UNLIMITED" : session.completed && !session.won ? "0 LEFT" : hud.status==="crashed" ? `${attemptsLeft} LEFT` : session.won ? `WON IN ${attemptsUsed}` : `TRY ${nextAttemptNumber}/${MAX_ATTEMPTS}`;
+  const retriesLeft = session.completed ? (session.attempts.at(-1)?.retriesLeft??0) : (hud.retriesLeft??ARCADE_RETRIES);
+  const attemptText = isArcade ? `${retriesLeft} LEFT` : isFreePractice ? "UNLIMITED" : session.completed && !session.won ? "0 LEFT" : hud.status==="crashed" ? `${attemptsLeft} LEFT` : session.won ? `WON IN ${attemptsUsed}` : `TRY ${nextAttemptNumber}/${MAX_ATTEMPTS}`;
 
   return (
     <main className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E8EBF0] select-none">
@@ -934,11 +942,11 @@ export default function TurnOneGame() {
             /* The game goal and remaining attempts are essential, even in motion. */
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
               <div className="flex flex-col">
-                <span className="text-[9px] font-bold tracking-widest text-slate-400">FINISH FIRST</span>
+                <span className="text-[9px] font-bold tracking-widest text-slate-400">{isArcade?"REACH FINISH":"FINISH FIRST"}</span>
                 <span data-testid="hud-position" className={`text-sm font-bold ${hud.position===1?"text-emerald-400":"text-white"}`}>POSITION {hud.position}/16</span>
               </div>
               <div className="flex flex-col border-l border-white/15 pl-3">
-                <span className="text-[9px] font-bold tracking-widest text-slate-400">{isFreePractice?"PRACTICE":"ATTEMPTS"}</span>
+                <span className="text-[9px] font-bold tracking-widest text-slate-400">{isArcade?"RETRIES":isFreePractice?"PRACTICE":"ATTEMPTS"}</span>
                 <span data-testid="hud-attempts" className="font-bold text-sm text-[#FFB020]">{attemptText}</span>
               </div>
               <div className="flex flex-col border-l border-white/15 pl-3">
@@ -1127,7 +1135,7 @@ export default function TurnOneGame() {
                 <span className={isGauntlet ? "text-emerald-400" : "text-[#FFB020]"}>
                   {isGauntlet
                     ? "ENDLESS SURVIVAL · 3 CHASSIS LIVES"
-                    : isFreePractice ? "FREE PRACTICE · UNLIMITED RETRIES" : `${attemptsLeft} TRIES LEFT · ${track.countryCode}`}
+                    : isArcade ? `3 RETRIES · ${track.countryCode}` : isFreePractice ? "FREE PRACTICE · UNLIMITED RETRIES" : `${attemptsLeft} TRIES LEFT · ${track.countryCode}`}
                 </span>
                 <span className="text-slate-400">
                   {isGauntlet
@@ -1153,10 +1161,10 @@ export default function TurnOneGame() {
               {leagueChapter&&<div data-testid="league-lesson" className="mt-2 rounded border border-cyan-400/25 bg-cyan-500/5 p-2 text-xs leading-relaxed text-cyan-100"><span className="font-mono font-bold text-cyan-300">RIVAL BRIEF · {leagueChapter.rival}</span><p className="mt-1">{leagueChapter.lesson}</p></div>}
               {!isGauntlet && (
                 <div data-testid="race-objective" className="mt-3 rounded border border-[#FFB020]/25 bg-[#FFB020]/8 p-3">
-                  <p className="text-lg font-extrabold leading-tight text-white">Start last. Finish first.</p>
-                  <p className="mt-1 text-sm text-amber-100">{isFreePractice?"Unlimited tries.":`${attemptsLeft} of 6 tries left for the whole race.`} {turnCount>1?`${turnCount} linked turns.`:"One short corner."}</p>
-                  <p className="mt-1 text-xs text-slate-300">{isFreePractice?"Every crash leaves a clue. Practice never spends daily tries.":"A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
-                  {mode.kind==="daily"&&(mode.route==="reactive"||mode.route==="endurance")&&<p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">Rivals defend the side you approach. Watch their arrows, then take the open line.</p>}
+                  <p className="text-lg font-extrabold leading-tight text-white">{isArcade?"Reach the finish. Race the pack.":"Start last. Finish first."}</p>
+                  <p className="mt-1 text-sm text-amber-100">{isArcade?"3 automatic retries.":isFreePractice?"Unlimited tries.":`${attemptsLeft} of 6 tries left for the whole race.`} {turnCount>1?`${turnCount} linked turns.`:"One short corner."}</p>
+                  <p className="mt-1 text-xs text-slate-300">{isArcade?"Crash? Recover on the road and keep going. A fourth crash ends the race.":isFreePractice?"Every crash leaves a clue. Practice never spends daily tries.":"A lost or abandoned run spends a try. Crashes leave clues on the road."}</p>
+                  {mode.kind==="daily"&&(mode.route==="reactive"||mode.route==="endurance"||mode.route==="arcade")&&<p data-testid="reactive-hint" className="mt-1 text-xs text-amber-200">Rivals defend the side you approach. Watch their arrows, then take the open line.</p>}
                 </div>
               )}
 
@@ -1200,7 +1208,7 @@ export default function TurnOneGame() {
               >
                 {isGauntlet
                   ? "START GAUNTLET · SPACE"
-                  : isFreePractice ? "PRACTICE NOW · SPACE" : `RACE · TRY ${nextAttemptNumber} OF 6 (SPACE)`}
+                  : isArcade?"START RACE · SPACE":isFreePractice ? "PRACTICE NOW · SPACE" : `RACE · TRY ${nextAttemptNumber} OF 6 (SPACE)`}
               </button>
 
               <div className="mt-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-slate-500">
@@ -1222,7 +1230,7 @@ export default function TurnOneGame() {
           </div>
         )}
 
-        {!isGauntlet && reviewing && (
+        {!isGauntlet && !isArcade && reviewing && (
           <div data-testid="incident-review" className="pointer-events-none absolute inset-x-0 top-24 z-30 flex justify-center px-3 sm:top-20">
             <div className="pointer-events-auto flex max-w-lg items-center gap-3 rounded border border-[#FFB020]/60 bg-[#111722]/95 px-3 py-2 shadow-xl">
               <div><p className="font-mono text-[10px] font-bold tracking-wider text-[#FFB020]">LAST MOMENT · ½ SPEED</p><p className="text-xs text-slate-200">{hud.crashMessage}</p></div>
@@ -1232,7 +1240,7 @@ export default function TurnOneGame() {
         )}
 
         {/* Forensic Incident Alert Strip (Daily / Tour) */}
-        {!isGauntlet && !reviewing && hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
+        {!isGauntlet && !isArcade && !reviewing && hud.status === "crashed" && gantryPhase === "idle" && !session.completed && (
           <div className="absolute inset-x-0 top-32 z-20 flex justify-center px-3 sm:top-20">
             <div
               data-testid="forensic-banner"
@@ -1360,14 +1368,14 @@ export default function TurnOneGame() {
             >
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 font-mono text-[10px] tracking-[0.2em]">
                 <span className={session.won ? "text-emerald-400" : "text-[#FF3B30]"}>
-                  {session.won ? "CHECKERED FLAG · P01" : "SESSION COMPLETE · DNF"}
+                  {session.won ? `CHECKERED FLAG · P${session.attempts.at(-1)?.position??1}` : "SESSION COMPLETE · DNF"}
                 </span>
                 <span className="text-slate-500">TIMING SHEET</span>
               </div>
 
               <div className="mt-3 flex items-baseline justify-between gap-2">
                 <h2 className="text-2xl font-bold tracking-tight text-white">
-                  {session.won
+                  {isArcade ? session.won ? `Finished P${session.attempts.at(-1)?.position??1}!` : "Game over" : session.won
                     ? isFreePractice ? "Finished first!" : `Finished first in ${attemptsUsed}/6 tries`
                     : "No tries left"}
                 </h2>
@@ -1395,7 +1403,8 @@ export default function TurnOneGame() {
                 {nextLeagueChapter!==null?<button data-testid="next-league-chapter" onClick={()=>enterLeague(nextLeagueChapter)} className="flex-1 rounded bg-[#ff5500] px-3 py-3 text-sm font-bold text-[#0B0D10]">NEXT RIVAL →</button>:<button data-testid="retry-league-session" onClick={resetPracticeSession} className="flex-1 rounded bg-[#ff5500] px-3 py-3 text-sm font-bold text-[#0B0D10]">{session.won?"REPLAY CHAPTER":"NEW LEAGUE SESSION"}</button>}
                 <button onClick={()=>setShowLeague(true)} className="rounded border border-white/15 px-3 text-xs font-bold text-slate-200">LEAGUE</button>
               </div>}
-              {!session.won && <p className="mt-2 text-sm text-slate-300">Best position: {Math.min(16,...session.attempts.map(a=>a.position))}/16. You can still practice without using daily tries.</p>}
+              {isArcade&&<p className="mt-2 text-sm text-slate-300" data-testid="arcade-result-detail">{session.won?"Destination reached.":"Destination not reached."} {retriesLeft}/3 retries left.</p>}
+              {!isArcade&&!session.won && <p className="mt-2 text-sm text-slate-300">Best position: {Math.min(16,...session.attempts.map(a=>a.position))}/16. You can still practice without using daily tries.</p>}
               {winningAttempt && (
                 <div
                   data-testid="nearmiss-summary"
@@ -1458,13 +1467,13 @@ export default function TurnOneGame() {
                     {copiedLink ? "LINK COPIED" : "COPY CHALLENGE LINK"}
                   </button>
                 )}
-                {mode.kind === "practice" || isFreePractice ? (
+                {mode.kind === "practice" || isFreePractice || isArcade ? (
                   <button
                     type="button"
                     onClick={resetPracticeSession}
                     className="rounded border border-white/15 bg-[#161a22] px-3 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-slate-200 hover:bg-white/10"
                   >
-                    REPLAY
+                    {isArcade?"PLAY AGAIN":"REPLAY"}
                   </button>
                 ) : (
                   <button

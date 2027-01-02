@@ -12,7 +12,7 @@ import { MAX_ATTEMPTS } from "./engine.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getDailyMode, getModeTrack, getTrack } from "./tracks.ts";
 
 export function getModeKey(mode: GameMode): string {
-  if (mode.kind === "daily") return mode.route === "classic" ? `daily:${mode.dateStr}` : mode.route === "endurance" ? `daily-endurance:${mode.dateStr}` : mode.route === "reactive" ? `daily-reactive:${mode.dateStr}` : `daily-three-turn:${mode.dateStr}`;
+  if (mode.kind === "daily") return mode.route === "classic" ? `daily:${mode.dateStr}` : mode.route === "arcade" ? `daily-arcade:${mode.dateStr}` : mode.route === "endurance" ? `daily-endurance:${mode.dateStr}` : mode.route === "reactive" ? `daily-reactive:${mode.dateStr}` : `daily-three-turn:${mode.dateStr}`;
   if (mode.kind === "league") return `league:${mode.chapter}`;
   if (mode.kind === "free-practice") return `free-practice:${mode.trackId}`;
   if (mode.kind === "gauntlet") return `gauntlet:${mode.seed}`;
@@ -33,7 +33,7 @@ export function createEmptySession(mode: GameMode): SessionState {
 
 export function formatAttemptRow(attempt: AttemptRecord): string {
   if (attempt.won) {
-    return `${attempt.attemptNumber}: 🟩🟩🟩🟩🟩🏁 P1 · ${attempt.time.toFixed(2)}s`;
+    return `${attempt.attemptNumber}: 🟩🟩🟩🟩🟩🏁 P${attempt.position} · ${attempt.time.toFixed(2)}s`;
   }
   if (attempt.crashMessage === "Run interrupted (try used)") return `${attempt.attemptNumber}: ⏭ Abandoned (try used)`;
   const greenCount = Math.max(0, Math.min(5, attempt.segmentsReached));
@@ -48,6 +48,9 @@ export function formatShareCard(mode: GameMode, session: SessionState): string {
     mode.kind === "daily"
       ? `TURN ONE #${mode.dayNumber} · ${track.name}`
       : `TURN ONE · ${track.name} (${mode.kind==="free-practice"?"Free Practice":mode.kind==="league"?"Rival League":"Tour"})`;
+  const arcade=mode.kind==="daily"&&mode.route==="arcade";
+  const last=session.attempts.at(-1);
+  if(arcade&&last)return `TURN ONE #${mode.dayNumber} · ${track.name} · ${last.won?"FINISHED":"DNF"} · P${last.position}\n${last.time.toFixed(2)}s · ${last.retriesLeft??0}/3 retries left · ${Math.min(100,Math.round(last.maxS/track.finishS*100))}% of course`;
   const score = mode.kind==="free-practice" ? `${session.attempts.at(-1)?.attemptNumber??0} runs${session.won?" 🏁":""}` : session.won ? `${session.attempts.length}/6 🏁` : `X/6 💥`;
   const lines = [`${headerTitle} · ${score}`];
   for (const att of session.attempts) {
@@ -125,7 +128,8 @@ export function recoverInterruptedAttempt(mode: GameMode, session: SessionState)
   return {...updated,attempts:[...session.attempts,{
     attemptNumber:next,won:false,position:16,time:0,maxS:0,segmentsReached:0,
     crashMessage:"Run interrupted (try used)",launchQuality:pending.launchQuality,crashScar:null,
-  }],completed:next>=MAX_ATTEMPTS};
+    ...(mode.kind==="daily"&&mode.route==="arcade"?{retriesLeft:0}:{})
+  }],completed:(mode.kind==="daily"&&mode.route==="arcade")||next>=MAX_ATTEMPTS};
 }
 
 export function loadSession(mode: GameMode): SessionState {
@@ -164,14 +168,9 @@ export function loadSession(mode: GameMode): SessionState {
   }
 }
 
-/** Finish a pre-upgrade daily already played today; new daily sessions use reactive rivals. */
+/** New games use the current rules; legacy daily links still restore their own saved sessions. */
 export function currentDailyMode(date: string): GameMode {
-  const endurance = getDailyMode(date);
-  if (loadSession(endurance).attempts.length) return endurance;
-  const reactive = getDailyMode(date,"reactive");
-  if (loadSession(reactive).attempts.length) return reactive;
-  const legacy = getDailyMode(date, "three-turn");
-  return loadSession(legacy).attempts.length ? legacy : endurance;
+  return getDailyMode(date);
 }
 
 export function saveSession(mode: GameMode, session: SessionState): void {

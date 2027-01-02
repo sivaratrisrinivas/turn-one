@@ -441,7 +441,7 @@ function buildEnduranceTrack(trackId:TrackId):TrackDef {
 }
 
 export function getModeTrack(mode: GameMode): TrackDef {
-  if(mode.kind==="daily"&&mode.route==="endurance")return buildEnduranceTrack(mode.trackId);
+  if(mode.kind==="daily"&&(mode.route==="endurance"||mode.route==="arcade"))return buildEnduranceTrack(mode.trackId);
   return (mode.kind === "daily" && mode.route !== "classic") || (mode.kind === "league" && mode.chapter===4)
     ? buildExtendedTrack(mode.trackId)
     : getTrack(mode.trackId);
@@ -496,7 +496,7 @@ export function getTodayDateStr(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function getDailyMode(dateStr: string, route: "classic" | "three-turn" | "reactive" | "endurance" = "endurance"): GameMode {
+export function getDailyMode(dateStr: string, route: "classic" | "three-turn" | "reactive" | "endurance" | "arcade" = "arcade"): GameMode {
   const [y, m, d] = dateStr.split("-").map(Number);
   const utc = Date.UTC(y, (m || 1) - 1, d || 1);
   const dayNumber = Math.max(1, Math.floor((utc - EPOCH_UTC) / 86400000) + 1);
@@ -507,7 +507,7 @@ export function getDailyMode(dateStr: string, route: "classic" | "three-turn" | 
     dateStr,
     dayNumber,
     trackId,
-    seed: route === "classic" ? `daily-${dateStr}` : route==="endurance" ? `daily-${dateStr}-endurance-v1` : `daily-${dateStr}-three-turn-v1`,
+    seed: route === "classic" ? `daily-${dateStr}` : (route==="endurance"||route==="arcade") ? `daily-${dateStr}-endurance-v1` : `daily-${dateStr}-three-turn-v1`,
     route,
   };
 }

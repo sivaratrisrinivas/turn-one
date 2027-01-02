@@ -15,9 +15,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "TURN ONE · Night Circuit Telemetry",
+  title: "TURN ONE · Grand Race",
   description:
-    "Six live attempts to weave from P16 to P1 through a deterministic 16-car Turn-1 pileup.",
+    "Ten linked turns, continuous traffic, and three automatic retries. Race the pack to the finish.",
   robots: {
     index: false,
     follow: false,
