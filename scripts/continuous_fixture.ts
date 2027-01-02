@@ -3,7 +3,7 @@ import { driveToWin } from "../tests/referenceDriver.ts";
 import { reconstructRun } from "../src/game/practiceLab.ts";
 import { stepSimulation } from "../src/game/engine.ts";
 import { encodeGhostChallenge } from "../src/game/ghostCodec.ts";
-const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+const mode=getDailyMode("2027-01-02","arcade"),win=driveToWin(mode);
 const fail=reconstructRun(mode,win.recordedInputs.slice(0,Math.floor(60*60)),"normal");
 while(fail.status==="running"&&fail.tick<win.tick+300)stepSimulation(fail,{left:true,right:false,brake:true});
 if(fail.status!=="crashed"||fail.arcade!.retriesLeft!==0)throw Error("Expected exhausted real late failure");

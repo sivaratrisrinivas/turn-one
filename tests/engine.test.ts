@@ -1,3 +1,4 @@
+import {getTurnIndex} from "../src/game/raceStages.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -24,7 +25,6 @@ import {
   getPracticeMode,
   getFreePracticeMode,
   getModeTrack,
-  getTurnIndex,
   sampleTrack,
 } from "../src/game/tracks.ts";
 import {
@@ -35,7 +35,7 @@ import {
   evaluateMedals,
 } from "../src/game/share.ts";
 import {rememberReviewFrame,createIncidentReview,reviewFrame,reviewDuration} from "../src/game/incidentReview.ts";
-import type { GameMode, InputState, LaunchQuality, SimState } from "../src/game/types.ts";
+import type { GameMode, InputState, SimState } from "../src/game/types.ts";
 
 import {driveToWin} from "./referenceDriver.ts";
 
@@ -723,7 +723,7 @@ test("continuous arcade: live traffic remains within 72m of the player after 500
   const dates=Array.from({length:36},(_,i)=>new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10));
   const seen=new Set<string>();
   for(const date of dates){
-    const mode=getDailyMode(date),win=driveToWin(mode);
+    const mode=getDailyMode(date,"arcade"),win=driveToWin(mode);
     seen.add(win.track.id);
     assert.equal(win.status,"finished",date);
     assert.equal(win.position,1,date);
@@ -745,7 +745,7 @@ test("continuous arcade: live traffic remains within 72m of the player after 500
 });
 
 test("three automatic retries continue progress, fourth real collision ends the race, deterministic v7 replay",()=>{
-  const mode=getDailyMode("2027-01-02"),sim=createSimulation(mode);
+  const mode=getDailyMode("2027-01-02","arcade"),sim=createSimulation(mode);
   let lastS=0,lastTick=0,count=3;
   for(let i=0;i<1200&&sim.status!=="crashed";i++){
     stepSimulation(sim,{left:true,right:false,brake:false});
@@ -773,7 +773,7 @@ test("three automatic retries continue progress, fourth real collision ends the 
 });
 
 test("late traffic is a real obstacle, recovery consumes one retry and a non-P1 finish still reaches destination",()=>{
-  const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+  const mode=getDailyMode("2027-01-02","arcade"),win=driveToWin(mode);
   const s=reconstructRun(mode,win.recordedInputs,"normal",3600);
   const target=s.arcade!.trafficCars.filter(car=>car.s>s.player.s&&car.s-s.player.s<70).sort((a,b)=>a.s-b.s)[0];
   assert.ok(target);

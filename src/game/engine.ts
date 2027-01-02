@@ -6,6 +6,8 @@ import type {
   ChalkArrow,
   CrashInfo,
   GameMode,
+  GauntletState,
+  RaceRules,
   GhostFrame,
   InputState,
   LaunchQuality,
@@ -16,6 +18,9 @@ import { createPrng, randRange } from "./prng.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
 import { LEAGUE_CHAPTERS, LEAGUE_RIVALS } from "./league.ts";
 import { ARCADE_TELL_TICKS, createArcadeRun, recoverArcadeImpact, updateArcadeTraffic } from "./arcade.ts";
+import { isArcadeMode, hasReactivePack } from "./dailyRules.ts";
+import { smoothstep, waypointAt, type Waypoint } from "./waypoints.ts";
+import { progressiveStage } from "./raceStages.ts";
 import { reactToApproach } from "./reactivePack.ts";
 import { packInput, unpackInput } from "./ghostCodec.ts";
 
@@ -36,25 +41,12 @@ const PLAYER_MIN_V = 25; // m/s (~90 km/h)
 const CAR_HALF_LENGTH = 2.05;
 const CAR_HALF_WIDTH = 0.96;
 
-const ARCHETYPE_PALETTE: Record<Archetype, { color: string; accent: string }> = {
-  "early-braker": { color: "#e5484d", accent: "#ffd6d8" },
-  "inside-divebomber": { color: "#f76b15", accent: "#ffe4c4" },
-  "late-apex-weaver": { color: "#00b8d9", accent: "#d4f7ff" },
-  "spinout-hazard": { color: "#d6409f", accent: "#ffd6ef" },
-  "clean-leader": { color: "#30a46c", accent: "#d4fae5" },
-};
-
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
 interface SafeProfile {
-  waypoints: { s: number; d: number; targetV: number }[];
+  waypoints: [Waypoint, ...Waypoint[]];
   evalAtS: (s: number) => { d: number; targetV: number };
   evalAtTime: (t: number) => { s: number; d: number; v: number };
 }
@@ -65,7 +57,7 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
   const d3 = (rng() < 0.5 ? -1 : 1) * randRange(rng, 2.0, 3.6);
   const d4 = -Math.sign(d3) * randRange(rng, 1.8, 3.4);
 
-  const waypoints = [
+  const waypoints: [Waypoint, ...Waypoint[]] = [
     { s: 0, d: 0, targetV: 66 },
     { s: 75, d: d1, targetV: 71 },
     { s: 155, d: d2, targetV: 68 },
@@ -103,22 +95,10 @@ function buildSafeCorridor(track: TrackDef, rng: () => number): SafeProfile {
     }
   }
 
-  function evalAtS(s: number): { d: number; targetV: number } {
-    if (s <= waypoints[0].s) return { d: waypoints[0].d, targetV: waypoints[0].targetV };
-    for (let i = 0; i < waypoints.length - 1; i++) {
-      const a = waypoints[i];
-      const b = waypoints[i + 1];
-      if (s <= b.s) {
-        const u = smoothstep(a.s, b.s, s);
-        return {
-          d: a.d + (b.d - a.d) * u,
-          targetV: a.targetV + (b.targetV - a.targetV) * u,
-        };
-      }
-    }
-    const last = waypoints[waypoints.length - 1];
-    return { d: last.d, targetV: last.targetV };
-  }
+  const evalAtS = (s: number) => {
+    const {d, targetV} = waypointAt(waypoints, s);
+    return {d, targetV};
+  };
 
   const timeline: { s: number; d: number; v: number }[] = [];
   let s = 0;
@@ -180,7 +160,6 @@ function buildAiSpecs(
     const archetype: Archetype = id === 1 ? "clean-leader"
       : leagueFocus !== undefined ? (LEAGUE_RIVALS[id] ?? (leagueFocus && [14,12,10].includes(id) ? leagueFocus : leagueFocus === null ? pool[id - 2] : "clean-leader"))
       : pool[id - 2];
-    const palette = ARCHETYPE_PALETTE[archetype];
 
     const rankFromBack = 16 - id;
     const s0 = 17 + rankFromBack * 11.0 + randRange(rng, -1.0, 1.0);
@@ -195,20 +174,9 @@ function buildAiSpecs(
     const baseSpeed = long ? Math.max(30,longPace-(s0-loss)/desiredPassT)
       : track.sectors ? Math.max(30, (passTarget.s - s0) / desiredPassT) : (track.finishS - s0) / targetFinishT;
 
-    let bestT = 1.0;
-    let bestDs = Infinity;
-    for (let tick = 10; tick <= ((track.sectors?.length??0)>3 ? 6000 : track.sectors ? 1920 : 560); tick += 2) {
-      const t = tick * DT;
-      const ref = safe.evalAtTime(t);
-      const approxS = s0 + baseSpeed * t - (archetype === "early-braker" || archetype === "spinout-hazard" ? 6 : 0);
-      const ds = Math.abs(approxS - ref.s);
-      if (ds < bestDs) {
-        bestDs = ds;
-        bestT = t;
-      }
-    }
-
-    const passRef = long ? {s:longPace*desiredPassT,...safe.evalAtS(longPace*desiredPassT)} : safe.evalAtTime(bestT);
+    const passRef = long
+      ? {s:longPace*desiredPassT,...safe.evalAtS(longPace*desiredPassT)}
+      : closestPass(safe, track.sectors ? 1920 : 560, s0, baseSpeed, archetype);
     const passHw = sampleTrack(track, passRef.s).halfWidth;
 
     const roomRight = passHw - 1.5 - passRef.d;
@@ -229,18 +197,15 @@ function buildAiSpecs(
       passHw - 1.5
     );
 
-    let d0 = dTarget;
-    if (archetype === "inside-divebomber") {
-      d0 = clamp(dTarget + targetSide * randRange(rng, 2.2, 3.6), -(passHw - 1.5), passHw - 1.5);
-      if (Math.abs(d0 - dTarget) < 1.8) {
-        d0 = clamp(dTarget - targetSide * 2.2, -(passHw - 1.5), passHw - 1.5);
-      }
-    } else if (archetype === "late-apex-weaver") {
-      d0 = clamp(dTarget + targetSide * randRange(rng, 2.0, 3.4), -(passHw - 1.5), passHw - 1.5);
-    } else if (archetype === "spinout-hazard") {
-      d0 = clamp(dTarget + targetSide * randRange(rng, 1.0, 2.2), -(passHw - 1.5), passHw - 1.5);
-    } else {
-      d0 = clamp(dTarget + randRange(rng, -0.7, 0.7), -(passHw - 1.5), passHw - 1.5);
+    const initialOffset: Record<Archetype, readonly [number,number]> = {
+      "inside-divebomber":[2.2,3.6], "late-apex-weaver":[2,3.4], "spinout-hazard":[1,2.2],
+      "early-braker":[-.7,.7], "clean-leader":[-.7,.7],
+    };
+    const [lo,hi] = initialOffset[archetype];
+    const direction = lo < 0 ? 1 : targetSide;
+    let d0 = clamp(dTarget + direction*randRange(rng,lo,hi), -(passHw-1.5), passHw-1.5);
+    if (archetype === "inside-divebomber" && Math.abs(d0-dTarget)<1.8) {
+      d0 = clamp(dTarget-targetSide*2.2, -(passHw-1.5), passHw-1.5);
     }
 
     if (id >= 14 && Math.abs(d0) < 2.6) {
@@ -254,8 +219,6 @@ function buildAiSpecs(
     const spec: AiCarSpec = {
       id,
       archetype,
-      color: palette.color,
-      accent: palette.accent,
       s0,
       baseSpeed,
       d0,
@@ -282,8 +245,7 @@ function buildAiSpecs(
       // Deflect victim away from safe corridor (toward the outer barrier on its side)
       const awaySign = cState.d >= refAtTrigger.d ? 1 : -1;
       const deflectionD = awaySign * 2.2;
-      victim.chainReactionTime = triggerTime;
-      victim.chainReactionDeflectD = deflectionD;
+      victim.chainReaction = {time: triggerTime, deflectD: deflectionD};
       // Re-audit victim so deflection never violates safe corridor
       auditCorridorClearance(track, victim, safe, cState.s, awaySign);
       const vImpact = evaluateAiCar(track, victim, triggerTime);
@@ -301,6 +263,17 @@ function buildAiSpecs(
   }
 
   return { specs, chainReaction };
+}
+
+function closestPass(safe: SafeProfile, maxTick: number, s0: number, baseSpeed: number, archetype: Archetype) {
+  let bestT = 1, bestDs = Infinity;
+  const loss = archetype === "early-braker" || archetype === "spinout-hazard" ? 6 : 0;
+  for (let tick = 10; tick <= maxTick; tick += 2) {
+    const t = tick * DT;
+    const ds = Math.abs(s0 + baseSpeed*t - loss - safe.evalAtTime(t).s);
+    if (ds < bestDs) { bestDs = ds; bestT = t; }
+  }
+  return safe.evalAtTime(bestT);
 }
 
 function auditCorridorClearance(
@@ -350,7 +323,6 @@ export function evaluateAiCar(
   let yawOffset = 0;
   let isBraking = false;
   let isSpinning = false;
-  let maneuverActive = u > 0.05 && u < 0.98;
 
   if (spec.archetype === "early-braker") {
     const brakeWindow = smoothstep(eventT - 0.15, eventT + 0.15, t) * (1 - smoothstep(eventT + 0.85, eventT + 1.35, t));
@@ -364,7 +336,6 @@ export function evaluateAiCar(
     if (lunge > 0.05 && lunge < 0.95) {
       yawOffset = Math.sign(spec.dTarget - spec.d0) * 0.28 * Math.sin(Math.PI * lunge);
       isBraking = lunge > 0.45;
-      maneuverActive = true;
     }
   } else if (spec.archetype === "late-apex-weaver") {
     const weave = smoothstep(eventT, eventT + 1.25, t);
@@ -393,17 +364,14 @@ export function evaluateAiCar(
   }
 
   // Mid-pack chain-reaction deflection after triggerTime
-  if (
-    spec.chainReactionTime !== undefined &&
-    spec.chainReactionDeflectD !== undefined &&
-    t >= spec.chainReactionTime
-  ) {
-    const crU = smoothstep(spec.chainReactionTime, spec.chainReactionTime + 0.65, t);
-    d += spec.chainReactionDeflectD * crU;
+  const reaction = spec.chainReaction;
+  if (reaction && t >= reaction.time) {
+    const crU = smoothstep(reaction.time, reaction.time + 0.65, t);
+    d += reaction.deflectD * crU;
     s -= 4.5 * crU;
     isBraking = true;
     if (crU > 0.05 && crU < 0.9) {
-      yawOffset += Math.sign(spec.chainReactionDeflectD) * 0.36 * Math.sin(Math.PI * crU);
+      yawOffset += Math.sign(reaction.deflectD) * 0.36 * Math.sin(Math.PI * crU);
     }
   }
 
@@ -411,13 +379,7 @@ export function evaluateAiCar(
     // Course-authored AI line: keep the planned passing corridor open. This is
     // based on world distance, never on the player's actual position/input.
     const {waypoints,side}=spec.corridor;
-    const look=s+10;
-    let lane=waypoints[waypoints.length-1].d;
-    if(look<=waypoints[0].s) lane=waypoints[0].d;
-    else for(let i=0;i<waypoints.length-1;i++){
-      const a=waypoints[i],b=waypoints[i+1];
-      if(look<=b.s){lane=a.d+(b.d-a.d)*smoothstep(a.s,b.s,look);break;}
-    }
+    const lane = waypointAt(waypoints, s + 10).d;
     const gap=spec.archetype==="spinout-hazard"?5.2:4.7;
     d=side===1?Math.max(d,lane+gap):Math.min(d,lane-gap);
   }
@@ -428,8 +390,6 @@ export function evaluateAiCar(
   return {
     id: spec.id,
     archetype: spec.archetype,
-    color: spec.color,
-    accent: spec.accent,
     s,
     d: clampedD,
     v,
@@ -439,7 +399,6 @@ export function evaluateAiCar(
     yawOffset,
     isBraking,
     isSpinning,
-    maneuverActive,
   };
 }
 
@@ -516,7 +475,6 @@ export function createSimulation(
       boostTimer: 0,
       launchSurgeTimer: launchQuality === "perfect" ? 0.3 : 0,
       bogTimer: launchQuality === "bog" ? 0.45 : 0,
-      onOil: false,
     },
     aiSpecs,
     aiCars,
@@ -524,7 +482,6 @@ export function createSimulation(
     chainReaction,
     chalkArrows,
     position: 16,
-    lastPosition: 16,
     overtakeEvents: [],
     nearMissCarIds: [],
     nearMissCount: 0,
@@ -542,32 +499,24 @@ export function createSimulation(
     pathHistory: [{ x: startWorld.x, y: startWorld.y, s: 0 }],
     recentTrail: [{ x: startWorld.x, y: startWorld.y, heading: startWorld.heading }],
     recordedInputs: [],
-    gauntlet:
-      mode.kind === "gauntlet"
-        ? {
-            sector: 1,
-            sectorsCleared: 0,
-            lives: GAUNTLET_MAX_LIVES,
-            maxLives: GAUNTLET_MAX_LIVES,
-            invulnTimer: 0,
-            paceMultiplier: 1.0,
-            score: 0,
-            combo: 1,
-            maxCombo: 1,
-            totalOvertakes: 0,
-            cleanSectorStreak: 0,
-            tookDamageInSector: false,
-            sectorStartTime: 0,
-            furthestCircuitName: track.name,
-            bannerText: `SECTOR 1 · ${track.name.toUpperCase()}`,
-            bannerTimer: 2.0,
-            repairEvents: 0,
-            damageEvents: 0,
-          }
-        : null,
-    arcade: mode.kind==="daily"&&mode.route==="arcade"?createArcadeRun():null,
+    ...createRaceRules(mode, track),
     safeControlWaypoints: safe.waypoints,
   };
+}
+
+function createRaceRules(mode: GameMode, track: TrackDef): RaceRules {
+  if (isArcadeMode(mode)) return {runKind:"arcade", gauntlet:null, arcade:createArcadeRun()};
+  if (mode.kind !== "gauntlet") return {runKind:"ranked", gauntlet:null, arcade:null};
+  return {runKind:"gauntlet", arcade:null, gauntlet: {
+    sector: 1, sectorsCleared: 0,
+    lives: GAUNTLET_MAX_LIVES, maxLives: GAUNTLET_MAX_LIVES,
+    invulnTimer: 0, paceMultiplier: 1,
+    score: 0, combo: 1, maxCombo: 1, totalOvertakes: 0, cleanSectorStreak: 0,
+    tookDamageInSector: false, sectorStartTime: 0,
+    furthestCircuitName: track.name,
+    bannerText: `SECTOR 1 · ${track.name.toUpperCase()}`, bannerTimer: 2,
+    repairEvents: 0, damageEvents: 0,
+  }};
 }
 
 function formatForensicCarMessage(car: AiCarState, time: number): string {
@@ -625,32 +574,24 @@ export function stepSimulation(state: SimState, input: InputState): void {
     }
   }
 
-  let effectiveSteer = rawSteer as number;
+  let effectiveSteer: number = rawSteer;
   if (rawSteer === 0 && player.steerBufferTimer > 0) {
     effectiveSteer =
       player.steerBufferDir * 0.45 * (player.steerBufferTimer / TURN_GRACE_SECONDS);
   }
 
   // Timers decay
-  if (player.boostTimer > 0) {
-    player.boostTimer = Math.max(0, player.boostTimer - DT);
-  }
-  if (player.launchSurgeTimer > 0) {
-    player.launchSurgeTimer = Math.max(0, player.launchSurgeTimer - DT);
-  }
-  if (player.bogTimer > 0) {
-    player.bogTimer = Math.max(0, player.bogTimer - DT);
-  }
+  for (const timer of ["boostTimer", "launchSurgeTimer", "bogTimer"] as const) player[timer] = Math.max(0, player[timer] - DT);
 
   // Oil patch traction check
   const oil = track.oilPatch;
-  player.onOil = Boolean(
+  const onOil = Boolean(
     oil &&
       player.s >= oil.startS &&
       player.s <= oil.endS &&
       Math.abs(player.d - oil.dCenter) <= oil.halfWidth
   );
-  const localGrip = player.onOil ? track.grip * 0.58 : track.grip;
+  const localGrip = onOil ? track.grip * 0.58 : track.grip;
 
   const g = state.gauntlet;
   if (g) {
@@ -716,16 +657,16 @@ export function stepSimulation(state: SimState, input: InputState): void {
     const car = evaluateAiCar(track, state.aiSpecs[i], aiTime);
     state.aiCars[i] = car;
   }
-  if (state.mode.kind === "daily" && (state.mode.route === "reactive" || state.mode.route === "endurance" || state.mode.route === "arcade")) {
-    reactToApproach(track, player, state.aiCars, state.tick, state.packMoves,arcade?ARCADE_TELL_TICKS:undefined);
+  if (hasReactivePack(state.mode)) {
+    const defend = progressiveStage(state.mode, track, player.s)?.defend ?? true;
+    reactToApproach(track, player, state.aiCars, state.tick, state.packMoves, arcade ? ARCADE_TELL_TICKS : undefined, defend);
   }
   for (const car of state.aiCars) if (car.s > player.s) carsAhead += 1;
   if(arcade)updateArcadeTraffic(state,DT);
 
-  state.lastPosition = state.position;
+  const gained = state.position - (carsAhead + 1);
   state.position = carsAhead + 1;
-  if (state.position < state.lastPosition) {
-    const gained = state.lastPosition - state.position;
+  if (gained > 0) {
     state.overtakeEvents.push({ tick: state.tick, newPosition: state.position });
     if (g) {
       g.totalOvertakes += gained;
@@ -782,15 +723,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
         y: player.y,
         heading: player.heading,
       };
-      if (arcade) {
-        if(!recoverArcadeImpact(state,crashInfo)){triggerCrash(state,crashInfo);return;}
-      } else if (g) {
-        const survived = handleGauntletDamage(state, crashInfo, -Math.sign(player.d || 1) * 2.4);
-        if (!survived) return;
-      } else {
-        triggerCrash(state, crashInfo);
-        return;
-      }
+      if (!applyImpact(state, crashInfo, -Math.sign(player.d || 1) * 2.4)) return;
     }
   }
 
@@ -815,18 +748,8 @@ export function stepSimulation(state: SimState, input: InputState): void {
           y: (player.y + car.y) * 0.5,
           heading: player.heading,
         };
-        if (arcade) {
-          if(!recoverArcadeImpact(state,crashInfo)){triggerCrash(state,crashInfo);return;}
-          break;
-        } else if (g) {
-          const nudgeDir = player.d >= car.d ? 1 : -1;
-          const survived = handleGauntletDamage(state, crashInfo, nudgeDir * 2.2);
-          if (!survived) return;
-          break;
-        } else {
-          triggerCrash(state, crashInfo);
-          return;
-        }
+        if (!applyImpact(state, crashInfo, (player.d >= car.d ? 1 : -1) * 2.2)) return;
+        break;
       }
     }
   }
@@ -871,7 +794,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
   // Checkered line check
   if (player.s >= track.finishS) {
     if (g) {
-      advanceGauntletSector(state);
+      advanceGauntletSector(state, g);
     } else if (arcade || state.position === 1) {
       state.status = "finished";
     } else {
@@ -891,12 +814,19 @@ export function stepSimulation(state: SimState, input: InputState): void {
 }
 
 
+// One collision policy for barrier and car impacts.
+function applyImpact(state: SimState, crash: CrashInfo, nudge: number): boolean {
+  if (state.arcade && recoverArcadeImpact(state, state.arcade, crash)) return true;
+  if (state.gauntlet && handleGauntletDamage(state, state.gauntlet, nudge)) return true;
+  triggerCrash(state, crash);
+  return false;
+}
+
 function handleGauntletDamage(
   state: SimState,
-  info: CrashInfo,
+  g: GauntletState,
   lateralNudge: number
 ): boolean {
-  const g = state.gauntlet!;
   g.lives = Math.max(0, g.lives - 1);
   g.combo = 1;
   g.cleanSectorStreak = 0;
@@ -907,10 +837,7 @@ function handleGauntletDamage(
   state.camera.shakeTimer = 0.28;
   state.camera.shakeIntensity = 7;
 
-  if (g.lives <= 0) {
-    triggerCrash(state, info);
-    return false;
-  }
+  if (g.lives <= 0) return false;
 
   // Survive: grant 1.2s invulnerability flicker and gently separate from wreck/wall
   g.invulnTimer = GAUNTLET_INVULN_SECONDS;
@@ -923,8 +850,7 @@ function handleGauntletDamage(
   return true;
 }
 
-function advanceGauntletSector(state: SimState): void {
-  const g = state.gauntlet!;
+function advanceGauntletSector(state: SimState, g: GauntletState): void {
   const prevFinishS = state.track.finishS;
   g.sectorsCleared += 1;
   g.score += 500 * g.sector * g.combo;
@@ -979,7 +905,6 @@ function advanceGauntletSector(state: SimState): void {
   state.camera.x = newWorld.x + Math.cos(newWorld.heading) * 16;
   state.camera.y = newWorld.y + Math.sin(newWorld.heading) * 16;
   state.position = 16;
-  state.lastPosition = 16;
 
   const pct = Math.round((g.paceMultiplier - 1) * 100);
   g.bannerText = repaired

@@ -1,3 +1,4 @@
+import { recordValue, finiteNumber, readObject, writeObject } from "./storage.ts";
 import type { Archetype, GameMode, TrackId } from "./types.ts";
 
 export interface LeagueChapter {
@@ -17,7 +18,7 @@ export const LEAGUE_CHAPTERS: readonly LeagueChapter[] = [
   { title: "The Night Final", trackId: "las-vegas-strip", rival: "All four rival styles", rivalId: null, focus: null, lesson: "Put everything together. Three turns, all rival styles, one clean first-place finish." },
 ];
 
-export const LEAGUE_RIVALS: Readonly<Record<number, Archetype>> = Object.fromEntries(
+export const LEAGUE_RIVALS: Readonly<Partial<Record<number, Archetype>>> = Object.fromEntries(
   LEAGUE_CHAPTERS.flatMap(chapter => chapter.rivalId !== null && chapter.focus ? [[chapter.rivalId, chapter.focus]] : [])
 );
 
@@ -41,20 +42,18 @@ export function leagueWin(progress: LeagueProgress, chapter: number, attempts: n
 }
 
 const KEY="turn-one-rival-league-v1";
-export function loadLeagueProgress():LeagueProgress{
-  if(typeof window==="undefined")return {};
-  try{
-    const raw=JSON.parse(localStorage.getItem(KEY)??"{}") as Record<string,unknown>;
-    let safe:LeagueProgress={};
-    for(let i=0;i<LEAGUE_CHAPTERS.length;i++){
-      const v=raw?.[String(i)];
-      if(typeof v!=="object"||v===null||!("attempts" in v)||!("time" in v)||typeof v.attempts!=="number"||typeof v.time!=="number")break;
-      safe=leagueWin(safe,i,v.attempts,v.time);
-      if(!safe[i])break;
-    }
-    return safe;
-  }catch{return {};}
+export function loadLeagueProgress(): LeagueProgress {
+  const raw = readObject(KEY);
+  let safe: LeagueProgress = {};
+  for (let i = 0; i < LEAGUE_CHAPTERS.length; i++) {
+    const win = recordValue(raw?.[i]);
+    const attempts = finiteNumber(win?.attempts), time = finiteNumber(win?.time);
+    if (attempts === null || time === null) break;
+    safe = leagueWin(safe, i, attempts, time);
+    if (!safe[i]) break;
+  }
+  return safe;
 }
-export function saveLeagueProgress(progress:LeagueProgress):void{
-  try{localStorage.setItem(KEY,JSON.stringify(progress));}catch{}
+export function saveLeagueProgress(progress: LeagueProgress): void {
+  writeObject(KEY, progress);
 }

@@ -1,0 +1,794 @@
+[
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02",
+      "route": "classic"
+    },
+    "launch": "normal",
+    "digest": "ee9d477451ea6246eb1185b669c120939498a7fbda2ee988e6427a6bf22e4f12"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02",
+      "route": "classic"
+    },
+    "launch": "bog",
+    "digest": "997a0cf740a013cb4c6092bbb9bbc53f8d4f17075d40846adcc65f479f3d1aa7"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02",
+      "route": "classic"
+    },
+    "launch": "perfect",
+    "digest": "ae5575c32aeffdd5381a4bfb7545944ebb6fbc35db4c6c2cd4b99c000fd32654"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08",
+      "route": "classic"
+    },
+    "launch": "normal",
+    "digest": "7298351e1e3566e8a3686579c4b296b92ac30092167ba2438fef36e873f3a308"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08",
+      "route": "classic"
+    },
+    "launch": "bog",
+    "digest": "768b218b2e0afb5c43756a6b9536255aae48e20ea1a7dce03427e796b4817274"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08",
+      "route": "classic"
+    },
+    "launch": "perfect",
+    "digest": "c1e176883a06894d1f77e0a10f1766b537ed165c9438582320db19d46068a0b2"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15",
+      "route": "classic"
+    },
+    "launch": "normal",
+    "digest": "bd737f6d76e599fdbe03b134d38d7872a648d80fb21a15eaa8a9aefe3e6a8f9c"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15",
+      "route": "classic"
+    },
+    "launch": "bog",
+    "digest": "1555a3a126444beb17b0ac3a13237480afb6a2d0d37911f845d25b1ecbaa36d1"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15",
+      "route": "classic"
+    },
+    "launch": "perfect",
+    "digest": "d799c0384be93ad4e425a3e2ac69deea0e8fa279b874b9b76a2c4af452e900e0"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "normal",
+    "digest": "fa687f1adcfa2224d2b971fcee8a418adc3c42d9e2302650213cb4e2aa3d608d"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "bog",
+    "digest": "be2f679ee24fa5fc823ebfd15322009e955fc16d732ef79665e647446f6cdf11"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "perfect",
+    "digest": "808c9e6d47afa582023fb4cfdd939c6491ac471064c412b18b3a115513420c01"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "normal",
+    "digest": "680a44b00271d17a8533029fef7f100866918a71f48415aeb0bc85801606c97d"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "bog",
+    "digest": "fbdbb40a519359bf957b5b208ee4420d83e5c9c4265063f3a9f23a229df14516"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "perfect",
+    "digest": "dd0996d2d2fe50b79fe11ebab4285bd8b65ce16d63276d055ad083f60fa2e0bc"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "normal",
+    "digest": "e8c049a9bca45b2b5305b9f3487e691b49bea623dd312aeb3182b407a7ab43d8"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "bog",
+    "digest": "d8fca118f8e78af0fdbcaf617c5f4e5a6f8585a889890d73a8eade039073556a"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-three-turn-v1",
+      "route": "three-turn"
+    },
+    "launch": "perfect",
+    "digest": "8bc366c20d09a3764c6ba4090f18ff9008dac4615f6058106c3e30d1ec098292"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "normal",
+    "digest": "8e8859d35684411364d1c55440c17722693bb2fa6652215e8b997c6c70632b8a"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "bog",
+    "digest": "83ecf8e35bbab7fa580d8dcfd679df55161715abede6e95ed51d1bf17ad16f85"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "perfect",
+    "digest": "49b3ef487513381d25417d44181ed65a9ce904322b805144ced4835c6ae71460"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "normal",
+    "digest": "78ece018d7b056ea22b4c11838f176c13ebf0ab94a94d146d2609a5c6aecd024"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "bog",
+    "digest": "5209396ce062cbc07f22c1c18eaf4beb522ae05616c4ea9cb2ce3bbd157fe7e0"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "perfect",
+    "digest": "b02035c93a6b90712d7f62bf0e105027fb124495d184604b2200675ebe2177ff"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "normal",
+    "digest": "a8227dc4a2b5d9cb10965fe021f82904cf85099fcf1f37c7eafeba180b8646d2"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "bog",
+    "digest": "13f2f307393f2106d70996efce55fd91a012fc2bf6e594b7fad0a51c6e92dc86"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-three-turn-v1",
+      "route": "reactive"
+    },
+    "launch": "perfect",
+    "digest": "f70381dfff4690fa703a08a564a07903b8f75f2c477ee403ca85c0da61c31ec1"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "normal",
+    "digest": "7e681242d650068a487debcfb9633d5b776a501de5eb25df28d01a34120f22f7"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "bog",
+    "digest": "bead26ff60a5ddc84c00fea1d10afdd8c02e7702c0277bc8ab1fcc820cd547eb"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "perfect",
+    "digest": "75e8da3b78cd01e6605aa3d62de93683eb09ffd3aa178b91d9746575f8f55696"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "normal",
+    "digest": "e48ec8ff4deac83068371072afab9652e1edd35ea36e883b4ecc342e2ec82e22"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "bog",
+    "digest": "f5265ca89afa4b2539534365b4dc736757ab2806dd9ad4f46650ea5b410c8b1a"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "perfect",
+    "digest": "c6ba254c6c4bf6ba156649588cf79ea236cdea3724e1b5a4ce36ce1584374c90"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "normal",
+    "digest": "862a9dac74e7435a7acf5c0802f6fce13d4917b2f3be3d9eef902b1c3938dc80"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "bog",
+    "digest": "3074ca30e9c40bb721bd41e08d4bf28d608cdb7d5ba59b72a0be3c8e0542e7a7"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "endurance"
+    },
+    "launch": "perfect",
+    "digest": "986bd819e4a2bc6df7bf3e0743ad96870394615688c710a99c8659adfe41b890"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "normal",
+    "digest": "80493bad209d3462852584904984c228dc3d08972fbb6633c5282f2b0b4df663"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "bog",
+    "digest": "9e83504d283dfdce4ee00c667063659c6e11d2f33b7ba391178716adb32c3cfa"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "perfect",
+    "digest": "6d9b59c890bc66729804ce05a8ac58217addf7ccdc8b97404af0d8f31695a022"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "normal",
+    "digest": "54975bfce67de9e78c3f8a81304f07750a884075fdd3df98d114918c7ac92b90"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "bog",
+    "digest": "06a6460c51bdbe4cbf72c56822266943f725dc3ff7d3252556585f2185a75e67"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "perfect",
+    "digest": "109d397a739d8358eb125d601334229757dc84e87e7dabc3e9ead56a9c821290"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "normal",
+    "digest": "d6013feca10a2295b0d26e37379269ae9966ab4d49a9b2ef47e322a465de7337"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "bog",
+    "digest": "721fab89a2dd5bffaf98b59e4a2f88a3c24e0ed9bfe3021500a6291578b6d84f"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "arcade"
+    },
+    "launch": "perfect",
+    "digest": "f3cb4d3fda7868e73b39d6a2ea3afae8a9f7084044836a244db662036bb02e53"
+  },
+  {
+    "mode": {
+      "kind": "practice",
+      "trackId": "monaco-sainte-devote",
+      "label": "Monaco Sainte Dévote",
+      "seed": "practice-monaco-sainte-devote-v1"
+    },
+    "launch": "normal",
+    "digest": "ca8d3fdade5a8ee065d252f3066014e24ec4e2817f7e63080d487c7dd0dfc30a"
+  },
+  {
+    "mode": {
+      "kind": "practice",
+      "trackId": "monaco-sainte-devote",
+      "label": "Monaco Sainte Dévote",
+      "seed": "practice-monaco-sainte-devote-v1"
+    },
+    "launch": "bog",
+    "digest": "ea04e99af99d00b4be43f96d1073efda9c45785600e2de77e8fb7ad39ffafa5a"
+  },
+  {
+    "mode": {
+      "kind": "practice",
+      "trackId": "monaco-sainte-devote",
+      "label": "Monaco Sainte Dévote",
+      "seed": "practice-monaco-sainte-devote-v1"
+    },
+    "launch": "perfect",
+    "digest": "f7200cd22096bc72859bf6e637e5764f095a0f5248374ff30ce93de9236a7100"
+  },
+  {
+    "mode": {
+      "kind": "free-practice",
+      "trackId": "singapore-wet",
+      "label": "Singapore Wet Night",
+      "seed": "practice-singapore-wet-v1"
+    },
+    "launch": "normal",
+    "digest": "a3b61c5785a1b07981ae8cbb36da39855997de1d0c4cbde10250e16246ea8d7c"
+  },
+  {
+    "mode": {
+      "kind": "free-practice",
+      "trackId": "singapore-wet",
+      "label": "Singapore Wet Night",
+      "seed": "practice-singapore-wet-v1"
+    },
+    "launch": "bog",
+    "digest": "25b29ddb706ad492c5c56facebc24d8154ff5b213e8b6f862c75b7489551e24e"
+  },
+  {
+    "mode": {
+      "kind": "free-practice",
+      "trackId": "singapore-wet",
+      "label": "Singapore Wet Night",
+      "seed": "practice-singapore-wet-v1"
+    },
+    "launch": "perfect",
+    "digest": "d810695168b12e5153285caf31981b1a72e8b4dc55d7f67733d971b782f1b4be"
+  },
+  {
+    "mode": {
+      "kind": "gauntlet",
+      "trackId": "monza-t1",
+      "seed": "gauntlet-v1"
+    },
+    "launch": "normal",
+    "digest": "ca54f93b02213ee4dd67fc3719a19731999974510093ee65945f3be9b6551bbd"
+  },
+  {
+    "mode": {
+      "kind": "gauntlet",
+      "trackId": "monza-t1",
+      "seed": "gauntlet-v1"
+    },
+    "launch": "bog",
+    "digest": "42652d95d05bf86c4e0edd20d0860b3da88ccb900b2f24a6136285179f081b6b"
+  },
+  {
+    "mode": {
+      "kind": "gauntlet",
+      "trackId": "monza-t1",
+      "seed": "gauntlet-v1"
+    },
+    "launch": "perfect",
+    "digest": "c3e2965e5560c446d6d5a321a0cf253d6114dd2090aeb33f5327daa6d2ee2082"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 0,
+      "trackId": "monza-t1",
+      "label": "The Brake Checker",
+      "seed": "rival-league-0-v1"
+    },
+    "launch": "normal",
+    "digest": "e4c467d5e0eccf72062338031ead19e539b4fec2174deeae90b2ce49f8f4fcbf"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 0,
+      "trackId": "monza-t1",
+      "label": "The Brake Checker",
+      "seed": "rival-league-0-v1"
+    },
+    "launch": "bog",
+    "digest": "d072c5d7dd617c12e49c8f9ce41b225b55a1d8839642ba96f3aef1b0d0994772"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 0,
+      "trackId": "monza-t1",
+      "label": "The Brake Checker",
+      "seed": "rival-league-0-v1"
+    },
+    "launch": "perfect",
+    "digest": "cd41ebbe3a31f58e2bc8bf915987496487fe167cb1274a6f16b9bc383df37391"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 1,
+      "trackId": "monaco-sainte-devote",
+      "label": "The Diver",
+      "seed": "rival-league-1-v1"
+    },
+    "launch": "normal",
+    "digest": "a9f621900001fc8abcecb29060763f5bf595d19ed8549c92d58ec7a76f8bc582"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 1,
+      "trackId": "monaco-sainte-devote",
+      "label": "The Diver",
+      "seed": "rival-league-1-v1"
+    },
+    "launch": "bog",
+    "digest": "6a05fa3b14ce3dcc9fbf71a55267464ee84b06c30fa0b5b5ed4968da3f8261cd"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 1,
+      "trackId": "monaco-sainte-devote",
+      "label": "The Diver",
+      "seed": "rival-league-1-v1"
+    },
+    "launch": "perfect",
+    "digest": "5b7ff0ffdc402a6517209c9501f5251436dca7046d50bcdce7bad43f0cb5b51d"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 2,
+      "trackId": "suzuka-esses",
+      "label": "The Weaver",
+      "seed": "rival-league-2-v1"
+    },
+    "launch": "normal",
+    "digest": "03cbb05935f76bb79a6324d9012430bb0bda9d3b3202888ef95c118830cd34b1"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 2,
+      "trackId": "suzuka-esses",
+      "label": "The Weaver",
+      "seed": "rival-league-2-v1"
+    },
+    "launch": "bog",
+    "digest": "c2a8eec420027e7914b4cf3e92945a81774eaa58283d8730e6d638d98c2658ae"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 2,
+      "trackId": "suzuka-esses",
+      "label": "The Weaver",
+      "seed": "rival-league-2-v1"
+    },
+    "launch": "perfect",
+    "digest": "0f0540a5305ba9b25c8e8595ddf594d634225b99d88070e9c5d87e24abbee627"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 3,
+      "trackId": "singapore-wet",
+      "label": "The Wild Card",
+      "seed": "rival-league-3-v1"
+    },
+    "launch": "normal",
+    "digest": "fe5c1936565d05a66fbec8e7b2f5d8442881142385ea3453cec29ad0356d6033"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 3,
+      "trackId": "singapore-wet",
+      "label": "The Wild Card",
+      "seed": "rival-league-3-v1"
+    },
+    "launch": "bog",
+    "digest": "18aa2269aac78b1bc489214941ddb58b6c77ceab6d3429c663d6e3069add5be6"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 3,
+      "trackId": "singapore-wet",
+      "label": "The Wild Card",
+      "seed": "rival-league-3-v1"
+    },
+    "launch": "perfect",
+    "digest": "4aa2e74af629c1ee1fae1bd10c32af0807c70b127e4779d1ba21f5f7d9ba44fd"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 4,
+      "trackId": "las-vegas-strip",
+      "label": "The Night Final",
+      "seed": "rival-league-4-v1"
+    },
+    "launch": "normal",
+    "digest": "204d865a15af79d88d14e348332d31c2103ceabdc957b83f629d202feba6ce9e"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 4,
+      "trackId": "las-vegas-strip",
+      "label": "The Night Final",
+      "seed": "rival-league-4-v1"
+    },
+    "launch": "bog",
+    "digest": "13642e9c801c9af147c78c6b9c9c1d9e587902a2f93b68b7cff1d840d9830013"
+  },
+  {
+    "mode": {
+      "kind": "league",
+      "chapter": 4,
+      "trackId": "las-vegas-strip",
+      "label": "The Night Final",
+      "seed": "rival-league-4-v1"
+    },
+    "launch": "perfect",
+    "digest": "85443c528a5a2607654f40154c2be08d8665cea2bc8d0a3c623ccd3207b711c8"
+  }
+]

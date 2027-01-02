@@ -2,7 +2,10 @@ import {createSimulation,stepSimulation} from "../src/game/engine.ts";
 import {sampleTrack} from "../src/game/tracks.ts";
 import type {GameMode,LaunchQuality,SimState,InputState} from "../src/game/types.ts";
 export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal", speedCap=Infinity): SimState {
-  const sim = createSimulation(mode, launchQuality);
+  return driveToFinish(createSimulation(mode, launchQuality),speedCap);
+}
+
+export function driveToFinish(sim: SimState, speedCap=Infinity): SimState {
   const wps = sim.safeControlWaypoints;
 
   function desiredAtS(s: number): { d: number; v: number } {
@@ -23,7 +26,7 @@ export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "norma
     return { d: last.d, v: last.targetV };
   }
 
-  for (let step = 0; step < (mode.kind==="daily"&&(mode.route==="endurance"||mode.route==="arcade")?12000:3300); step++) {
+  for (let step = 0; step < ((sim.track.sectors?.length??1)>3?12000:3300); step++) {
     if (sim.status === "finished" || sim.status === "crashed") break;
 
     const p = sim.player;

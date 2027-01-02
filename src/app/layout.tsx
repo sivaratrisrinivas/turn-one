@@ -17,7 +17,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "TURN ONE · Grand Race",
   description:
-    "Ten linked turns, continuous traffic, and three automatic retries. Race the pack to the finish.",
+    "Three escalating difficulty levels, ten linked turns, continuous traffic and three automatic retries. Reach the finish.",
   robots: {
     index: false,
     follow: false,

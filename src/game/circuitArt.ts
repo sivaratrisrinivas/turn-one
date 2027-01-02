@@ -1,4 +1,5 @@
 import type { TrackDef, TrackSample } from "./types.ts";
+import { MATERIALS, shadeMaterial } from "./materials.ts";
 import { trackToWorld } from "./tracks.ts";
 
 export type VisualQuality = "low" | "balanced" | "high";
@@ -130,7 +131,9 @@ function stripePath(samples:TrackSample[],d:(sample:TrackSample)=>number):Path2D
   return path;
 }
 function drawTrackSurface(ctx:CanvasRenderingContext2D,track:TrackDef,quality:VisualQuality,samples:TrackSample[]):void{
-  const p=palette(track),detail=quality!=="low",lo=samples[0].s,hi=samples.at(-1)!.s;
+  const last = samples.at(-1);
+  if (!last) return;
+  const p=palette(track),detail=quality!=="low",lo=samples[0].s,hi=last.s;
   const road=ribbon(samples,0),apron=ribbon(samples,track.streetWalls?2.8:4.1);
   ctx.save();
   ctx.fillStyle=p.grass;ctx.fill(ribbon(samples,55));
@@ -138,7 +141,28 @@ function drawTrackSurface(ctx:CanvasRenderingContext2D,track:TrackDef,quality:Vi
   ctx.fillStyle=p.shade;ctx.fill(ribbon(samples,track.streetWalls?3.4:4.8));
   ctx.fillStyle=p.shoulder;ctx.fill(apron);
   ctx.fillStyle="#2e3544";ctx.fill(ribbon(samples,.55));
-  ctx.fillStyle=p.road;ctx.fill(road);
+  const material = track.isWet ? MATERIALS.wetAsphalt : MATERIALS.asphalt;
+  ctx.fillStyle = shadeMaterial(p.road, material, [0,0,1], undefined, track.isWet);
+  ctx.fill(road);
+  // Road texture lives in the bounded atlas, not in the per-frame renderer.
+  if (detail) {
+    const normals = track.isWet ? [[-.185,-.2,.96],[-.14,-.14,.98],[.08,.12,1]] : [[-.12,-.12,1],[.08,.12,1],[.28,.18,.95]];
+    const shades = normals.map(([x,y,z]) =>
+      shadeMaterial(p.road, material, [x,y,z], undefined, track.isWet));
+    ctx.save();ctx.clip(road);
+    ctx.globalAlpha = track.isWet ? .26 : .21;
+    for (let s=Math.ceil(lo/6)*6;s<hi;s+=6) {
+      const center=trackToWorld(track,s,0);
+      for (const side of [-1,1]) {
+        const pt=trackToWorld(track,s,side*(center.halfWidth*(.14+noise(s*9+side)*.67)));
+        ctx.save();ctx.translate(pt.x,pt.y);ctx.rotate(pt.heading);
+        ctx.fillStyle=shades[Math.floor(noise(s*23+side)*shades.length)];
+        ctx.fillRect(-1.6, -.2, track.isWet?6.2:1.4, track.isWet?1.25:.36);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
   // Original three-lane highway markings. Paint only, never collision boundaries.
   for(const side of [-1,1]){
     ctx.strokeStyle=p.mark;ctx.lineWidth=.6;ctx.setLineDash([3.2,5.5]);
@@ -150,10 +174,12 @@ function drawTrackSurface(ctx:CanvasRenderingContext2D,track:TrackDef,quality:Vi
     ctx.strokeStyle="#f8ebc9";ctx.lineWidth=.48;
     ctx.stroke(stripePath(samples,s=>side*(s.halfWidth+.16)));
   }
+  const kerbRed=shadeMaterial("#d04f43",MATERIALS.curb,[0,0,1]);
+  const kerbCream=shadeMaterial("#fff0ca",MATERIALS.curb,[0,0,1]);
   for(let i=0;i<samples.length-4;i+=4){
     const a=samples[i],b=samples[i+4];
     if(Math.abs(a.curvature)<.0028)continue;
-    ctx.strokeStyle=(i/4)%2===0?"#d04f43":"#fff0ca";ctx.lineWidth=.92;
+    ctx.strokeStyle=(i/4)%2===0?kerbRed:kerbCream;ctx.lineWidth=.92;
     for(const side of [-1,1]){
       const q=offset(a,side*(a.halfWidth+.65)),r=offset(b,side*(b.halfWidth+.65));
       ctx.beginPath();ctx.moveTo(q.x,q.y);ctx.lineTo(r.x,r.y);ctx.stroke();
