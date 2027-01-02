@@ -74,5 +74,5 @@ export function comparePitRuns(original:DecodedGhostChallenge,result:DecodedGhos
   const b=reconstructRun(result.mode,result.inputs,result.launchQuality);
   const oldS=Math.min(a.track.finishS,a.player.s),newS=Math.min(b.track.finishS,b.player.s);
   return {oldS,newS,distanceDelta:newS-oldS,oldPosition:a.position,newPosition:b.position,
-    oldTime:a.time,newTime:b.time,won:b.status==="finished"&&b.position===1,passedImpact:newS>oldS+.5};
+    oldTime:a.time,newTime:b.time,won:b.status==="finished"&&(b.arcade!==null||b.position===1),passedImpact:newS>oldS+.5};
 }

@@ -7,6 +7,7 @@ import type {
   TrackDef,
 } from "./types.ts";
 import { drawCircuit, arcadeGround, DEFAULT_RENDER_OPTIONS, type RenderOptions } from "./circuitArt.ts";
+import { RECOVERY_SECONDS,IMPACT_TINT_SECONDS } from "./arcade.ts";
 import { drawCarBody, drawCarLights, drawContactShadow } from "./carArt.ts";
 
 const PX_PER_METER = 13;
@@ -324,7 +325,7 @@ function drawSculptedCar(
   isBraking: boolean,
   isPlayer: boolean,
   isSpinning: boolean,
-  archetype: Archetype | "player",
+  archetype: Archetype | "player" | "traffic",
   boostActive: boolean = false,
   light: number = 0
 ): void {
@@ -428,7 +429,7 @@ export function renderSimulation(
     Math.abs(x-state.camera.x) < width/(2*scale)+r &&
     y > state.camera.y-anchorY/scale-r &&
     y < state.camera.y+(height-anchorY)/scale+r;
-  const visibleCars=state.aiCars.filter(car=>inView(car.x,car.y,27));
+  const visibleCars=[...state.aiCars,...(state.arcade?.trafficCars??[])].filter(car=>inView(car.x,car.y,27));
   for (const car of visibleCars) {
     drawCarLights(ctx,car.x,car.y,car.heading,car.isBraking,false,state.track.isWet);
   }
@@ -440,7 +441,7 @@ export function renderSimulation(
     return Math.exp(-Math.pow(Math.min(phase,35-phase)/10,2));
   };
   // 2. Permanent crash scars (dark rubber skidmarks + X1/X2/X3 markers)
-  drawCrashScars(ctx, crashScars);
+  drawCrashScars(ctx, [...crashScars,...(state.arcade?.scars??[])]);
 
   // 3. Previous best subtle reference line
   drawBestLine(ctx, bestPath);
@@ -513,11 +514,11 @@ export function renderSimulation(
       car.heading,
       car.color,
       car.accent,
-      String(car.id),
+      car.traffic?"T":String(car.id),
       car.isBraking,
       false,
       car.isSpinning,
-      car.archetype,
+      car.traffic?"traffic":car.archetype,
       false,
       lamp(car.s)
     );
@@ -539,8 +540,8 @@ export function renderSimulation(
   }
 
   // 8. Player Car (with 1.2s invulnerability flicker + cyan shield ring in Gauntlet)
-  const isInvuln = Boolean(state.gauntlet && state.gauntlet.invulnTimer > 0);
-  const flickerHide = !options.reducedMotion && isInvuln && Math.floor(state.tick / 4) % 2 === 1;
+  const isInvuln = Boolean((state.gauntlet?.invulnTimer??0)>0 || (state.arcade?.invulnTimer??0)>0);
+  const flickerHide = !state.arcade && !options.reducedMotion && isInvuln && Math.floor(state.tick / 4) % 2 === 1;
   ctx.save();
   if (flickerHide) ctx.globalAlpha = 0.35;
   drawSculptedCar(
@@ -564,6 +565,9 @@ export function renderSimulation(
     ctx.beginPath();
     ctx.arc(state.player.x, state.player.y, 2.75, 0, Math.PI * 2);
     ctx.stroke();
+    if(state.arcade && !options.reducedMotion && state.arcade.invulnTimer>RECOVERY_SECONDS-IMPACT_TINT_SECONDS){
+      ctx.strokeStyle="#fff4c6";ctx.lineWidth=.38;ctx.beginPath();ctx.arc(state.player.x,state.player.y,2.2,0,Math.PI*2);ctx.stroke();
+    }
   }
   ctx.restore();
 

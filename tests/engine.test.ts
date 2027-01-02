@@ -243,7 +243,7 @@ test("ghost codec: v2 round-trip (12 circuits + launch quality), v1 backward com
 });
 
 test("share card produces exact zero-spoiler 6-segment Wordle format (+ optional near-miss line)", () => {
-  const mode = getDailyMode("2026-12-26");
+  const mode = getDailyMode("2026-12-26","endurance");
   const session = createEmptySession(mode);
   session.attempts = [
     {
@@ -460,7 +460,7 @@ test("new daily and unlimited practice share full runs; classic daily links and 
 
 
 test("finite attempts survive interrupted runs; unlimited practice does not spend daily tries", () => {
-  const mode=getDailyMode("2027-01-02");
+  const mode=getDailyMode("2027-01-02","endurance");
   let session=createEmptySession(mode);
   for(let n=1;n<=6;n++){
     session=recoverInterruptedAttempt(mode,{...session,pendingAttempt:{attemptNumber:n,launchQuality:"normal"}});
@@ -475,7 +475,7 @@ test("finite attempts survive interrupted runs; unlimited practice does not spen
 
 
 test("incident review is bounded, replays real frames, and never changes the simulation", () => {
-  const sim=createSimulation(getDailyMode("2027-01-02"));
+  const sim=createSimulation(getDailyMode("2027-01-02","endurance"));
   const frames: SimState[]=[];
   while(sim.status!=="crashed" && sim.tick<180){
     stepSimulation(sim,{left:true,right:false,brake:false});
@@ -658,7 +658,7 @@ test("grand race: 120 full ten-turn dates pass all 15 rivals, with the lead cont
   let longest=0;
   for(let i=0;i<120;i++){
     const date=new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10);
-    const mode=getDailyMode(date),track=getModeTrack(mode),win=driveToWin(mode);
+    const mode=getDailyMode(date,"endurance"),track=getModeTrack(mode),win=driveToWin(mode);
     seen.add(track.id);
     assert.equal(track.sectors?.length,10);
     assert.ok(track.finishS>=4400);
@@ -689,7 +689,7 @@ test("grand race: no nonlocal road overlap on all 12 tracks", () => {
 });
 
 test("v6 preserves full long input streams, large client-only URLs, late drills and coaching", ()=>{
-  const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+  const mode=getDailyMode("2027-01-02","endurance"),win=driveToWin(mode);
   assert.ok(win.time>65.535 && win.recordedInputs.length>3600);
   const code=encodeGhostChallenge(mode,win.time,win.recordedInputs);
   const back=decodeGhostChallenge(code)!;
@@ -717,4 +717,82 @@ test("v6 preserves full long input streams, large client-only URLs, late drills 
   const attempt:AttemptRecord={attemptNumber:1,won:false,position:fail.position,time:fail.time,maxS:fail.player.s,segmentsReached:5,crashMessage:fail.crash?.message??null,rleInputs:encodeInputStream(fail.recordedInputs),launchQuality:"normal"};
   const drill=makeDrill(mode,attempt);
   assert.ok(drill);
+});
+
+test("continuous arcade: live traffic remains within 72m of the player after 500m, including P1 and the finish",()=>{
+  const dates=Array.from({length:36},(_,i)=>new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10));
+  const seen=new Set<string>();
+  for(const date of dates){
+    const mode=getDailyMode(date),win=driveToWin(mode);
+    seen.add(win.track.id);
+    assert.equal(win.status,"finished",date);
+    assert.equal(win.position,1,date);
+    assert.equal(win.arcade!.retriesLeft,3,date);
+    const replay=createSimulation(mode);
+    const passed=new Set<number>();
+    for(const bits of win.recordedInputs){
+      stepSimulation(replay,unpackInput(bits));
+      for(const car of replay.arcade!.trafficCars)if(car.s<replay.player.s)passed.add(car.id);
+      if(replay.player.s>500&&replay.player.s<replay.track.finishS){
+        assert.ok(replay.arcade!.trafficCars.some(car=>car.s-replay.player.s>=-8&&car.s-replay.player.s<=72),`${date} at ${replay.player.s}m`);
+      }
+      assert.ok(replay.position>=1&&replay.position<=16);
+      assert.ok(replay.arcade!.trafficCars.length<=12);
+    }
+    assert.ok(passed.size>=45,date);
+  }
+  assert.equal(seen.size,12);
+});
+
+test("three automatic retries continue progress, fourth real collision ends the race, deterministic v7 replay",()=>{
+  const mode=getDailyMode("2027-01-02"),sim=createSimulation(mode);
+  let lastS=0,lastTick=0,count=3;
+  for(let i=0;i<1200&&sim.status!=="crashed";i++){
+    stepSimulation(sim,{left:true,right:false,brake:false});
+    if(sim.arcade!.retriesLeft!==count){
+      assert.equal(sim.arcade!.retriesLeft,count-1);
+      count--;
+      assert.equal(sim.status,"running");
+      assert.equal(sim.hitStopTimer,0);
+      assert.ok(sim.player.s>lastS&&sim.tick>lastTick);
+      assert.ok(sim.arcade!.invulnTimer>1);
+      lastS=sim.player.s;lastTick=sim.tick;
+    }
+  }
+  assert.equal(count,0);assert.equal(sim.status,"crashed");
+  assert.equal(sim.arcade!.damageEvents,3);
+  assert.ok(sim.player.s>lastS&&sim.tick>lastTick);
+  assert.equal(sim.arcade!.scars.length,3);
+  const back=decodeGhostChallenge(encodeGhostChallenge(mode,sim.time,sim.recordedInputs))!;
+  assert.deepEqual(back.mode,mode);
+  const replay=reconstructRun(back.mode,back.inputs,back.launchQuality);
+  assert.deepEqual(replay.arcade,sim.arcade);
+  assert.deepEqual(replay.crash,sim.crash);
+  const interrupted=recoverInterruptedAttempt(mode,{...createEmptySession(mode),pendingAttempt:{attemptNumber:1,launchQuality:"normal"}});
+  assert.equal(interrupted.completed,true);assert.equal(interrupted.attempts[0].retriesLeft,0);
+});
+
+test("late traffic is a real obstacle, recovery consumes one retry and a non-P1 finish still reaches destination",()=>{
+  const mode=getDailyMode("2027-01-02"),win=driveToWin(mode);
+  const s=reconstructRun(mode,win.recordedInputs,"normal",3600);
+  const target=s.arcade!.trafficCars.filter(car=>car.s>s.player.s&&car.s-s.player.s<70).sort((a,b)=>a.s-b.s)[0];
+  assert.ok(target);
+  for(let i=0;i<120&&!s.arcade!.damageEvents;i++){
+    const car=s.arcade!.trafficCars.find(c=>c.id===target.id);assert.ok(car);
+    const err=car.d-s.player.d-s.player.vd*.14;
+    stepSimulation(s,{left:err<-.2,right:err>.2,brake:false});
+  }
+  assert.equal(s.arcade!.lastImpact?.culpritCarId,target.id);
+  assert.equal(s.arcade!.retriesLeft,2);assert.equal(s.status,"running");
+  assert.equal(s.hitStopTimer,0);
+  const slower=driveToWin(mode,"normal",60);
+  assert.equal(slower.status,"finished");assert.ok(slower.position>1);
+  assert.ok(slower.player.s>=slower.track.finishS);
+  assert.equal(replayInputsToGhostFrames(mode,slower.recordedInputs).won,true);
+  const slow=driveToWin(mode,"normal",30),slowReplay=createSimulation(mode);
+  assert.equal(slow.status,"finished");
+  for(const bits of slow.recordedInputs){
+    stepSimulation(slowReplay,unpackInput(bits));
+    if(slowReplay.player.s>500&&slowReplay.player.s<slowReplay.track.finishS)assert.ok(slowReplay.arcade!.trafficCars.some(c=>c.s-slowReplay.player.s>=-8&&c.s-slowReplay.player.s<=72));
+  }
 });

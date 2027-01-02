@@ -15,6 +15,7 @@ import type {
 import { createPrng, randRange } from "./prng.ts";
 import { CHAMPIONSHIP_TRACK_IDS, getModeTrack, getTrack, sampleTrack, trackToWorld } from "./tracks.ts";
 import { LEAGUE_CHAPTERS, LEAGUE_RIVALS } from "./league.ts";
+import { ARCADE_TELL_TICKS, createArcadeRun, recoverArcadeImpact, updateArcadeTraffic } from "./arcade.ts";
 import { reactToApproach } from "./reactivePack.ts";
 import { packInput, unpackInput } from "./ghostCodec.ts";
 
@@ -564,6 +565,7 @@ export function createSimulation(
             damageEvents: 0,
           }
         : null,
+    arcade: mode.kind==="daily"&&mode.route==="arcade"?createArcadeRun():null,
     safeControlWaypoints: safe.waypoints,
   };
 }
@@ -658,6 +660,8 @@ export function stepSimulation(state: SimState, input: InputState): void {
       if (g.bannerTimer === 0) g.bannerText = null;
     }
   }
+  const arcade=state.arcade;
+  if(arcade)arcade.invulnTimer=Math.max(0,arcade.invulnTimer-DT);
   const pace = g ? g.paceMultiplier : 1.0;
 
   // Longitudinal speed physics
@@ -712,10 +716,11 @@ export function stepSimulation(state: SimState, input: InputState): void {
     const car = evaluateAiCar(track, state.aiSpecs[i], aiTime);
     state.aiCars[i] = car;
   }
-  if (state.mode.kind === "daily" && (state.mode.route === "reactive" || state.mode.route === "endurance")) {
-    reactToApproach(track, player, state.aiCars, state.tick, state.packMoves);
+  if (state.mode.kind === "daily" && (state.mode.route === "reactive" || state.mode.route === "endurance" || state.mode.route === "arcade")) {
+    reactToApproach(track, player, state.aiCars, state.tick, state.packMoves,arcade?ARCADE_TELL_TICKS:undefined);
   }
   for (const car of state.aiCars) if (car.s > player.s) carsAhead += 1;
+  if(arcade)updateArcadeTraffic(state,DT);
 
   state.lastPosition = state.position;
   state.position = carsAhead + 1;
@@ -745,7 +750,10 @@ export function stepSimulation(state: SimState, input: InputState): void {
   // Barrier / Street Wall collision check
   const maxSafeD = world.halfWidth - CAR_HALF_WIDTH - (track.streetWalls ? 0.05 : 0.15);
   if (Math.abs(player.d) > maxSafeD) {
-    if (g && g.invulnTimer > 0) {
+    if (arcade && arcade.invulnTimer>0) {
+      player.d=Math.sign(player.d)*(maxSafeD-.15);player.vd=0;
+      const clamped=trackToWorld(track,player.s,player.d);player.x=clamped.x;player.y=clamped.y;player.heading=clamped.heading;
+    } else if (g && g.invulnTimer > 0) {
       // Clamp cleanly inside wall during invulnerability recovery
       player.d = Math.sign(player.d) * (maxSafeD - 0.15);
       player.vd = 0;
@@ -774,7 +782,9 @@ export function stepSimulation(state: SimState, input: InputState): void {
         y: player.y,
         heading: player.heading,
       };
-      if (g) {
+      if (arcade) {
+        if(!recoverArcadeImpact(state,crashInfo)){triggerCrash(state,crashInfo);return;}
+      } else if (g) {
         const survived = handleGauntletDamage(state, crashInfo, -Math.sign(player.d || 1) * 2.4);
         if (!survived) return;
       } else {
@@ -785,8 +795,8 @@ export function stepSimulation(state: SimState, input: InputState): void {
   }
 
   // Car-to-car collision check (skipped during Gauntlet invulnerability flicker)
-  if (!g || g.invulnTimer <= 0) {
-    for (const car of state.aiCars) {
+  if ((!g || g.invulnTimer <= 0) && (!arcade || arcade.invulnTimer<=0)) {
+    for (const car of arcade?[...state.aiCars,...arcade.trafficCars]:state.aiCars) {
       const ds = Math.abs(player.s - car.s);
       if (ds > CAR_HALF_LENGTH * 2.15) continue;
       const dd = Math.abs(player.d - car.d);
@@ -798,14 +808,17 @@ export function stepSimulation(state: SimState, input: InputState): void {
           time: state.time,
           s: player.s,
           position: state.position,
-          message: formatForensicCarMessage(car, state.time),
+          message: car.traffic? `Hit traffic at ${state.time.toFixed(1)}s` : formatForensicCarMessage(car, state.time),
           culpritCarId: car.id,
           culpritArchetype: car.archetype,
           x: (player.x + car.x) * 0.5,
           y: (player.y + car.y) * 0.5,
           heading: player.heading,
         };
-        if (g) {
+        if (arcade) {
+          if(!recoverArcadeImpact(state,crashInfo)){triggerCrash(state,crashInfo);return;}
+          break;
+        } else if (g) {
           const nudgeDir = player.d >= car.d ? 1 : -1;
           const survived = handleGauntletDamage(state, crashInfo, nudgeDir * 2.2);
           if (!survived) return;
@@ -859,7 +872,7 @@ export function stepSimulation(state: SimState, input: InputState): void {
   if (player.s >= track.finishS) {
     if (g) {
       advanceGauntletSector(state);
-    } else if (state.position === 1) {
+    } else if (arcade || state.position === 1) {
       state.status = "finished";
     } else {
       triggerCrash(state, {
@@ -1023,7 +1036,7 @@ export function replayInputsToGhostFrames(
   return {
     frames,
     finishTime: sim.time,
-    won: sim.status === "finished" && sim.position === 1,
+    won: sim.status === "finished" && (sim.arcade!==null || sim.position === 1),
     position: sim.position,
     status: sim.status,
   };

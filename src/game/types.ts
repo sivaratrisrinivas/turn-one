@@ -15,7 +15,7 @@ export type TrackId =
 export type LaunchQuality = "perfect" | "normal" | "bog";
 
 export type GameMode =
-  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" | "reactive" | "endurance" }
+  | { kind: "daily"; dateStr: string; dayNumber: number; trackId: TrackId; seed: string; route: "classic" | "three-turn" | "reactive" | "endurance" | "arcade" }
   | { kind: "practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "free-practice"; trackId: TrackId; label: string; seed: string }
   | { kind: "gauntlet"; trackId: TrackId; seed: string }
@@ -116,6 +116,7 @@ export interface AiCarState {
   maneuverActive: boolean;
   defending?: -1 | 1;
   reactionBrake?: boolean;
+  traffic?: boolean;
 }
 
 export interface ChainReactionIncident {
@@ -214,6 +215,7 @@ export interface SimState {
   recentTrail: { x: number; y: number; heading: number }[];
   recordedInputs: number[];
   gauntlet: GauntletState | null;
+  arcade: import("./arcade.ts").ArcadeRun | null;
   safeControlWaypoints: { s: number; d: number; targetV: number }[];
 }
 
@@ -257,6 +259,7 @@ export interface AttemptRecord {
   launchQuality?: LaunchQuality;
   crashScar?: CrashScar | null;
   nearMissCount?: number;
+  retriesLeft?: number;
   closestShaveMeters?: number | null;
   closestShaveCarId?: number | null;
 }

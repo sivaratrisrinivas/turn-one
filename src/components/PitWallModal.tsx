@@ -128,7 +128,7 @@ export default function PitWallModal({link,invite,options,onClose}:{link:PitLink
         <div data-testid="pit-comparison" className="mb-3 grid grid-cols-2 gap-2">
           <div className="rounded border border-white/10 p-2"><p className="text-xs text-slate-400">BEFORE</p><p className="text-sm font-bold text-white">{compare.oldS.toFixed(1)} m · P{compare.oldPosition}</p></div>
           <div className="rounded border border-cyan-400/30 bg-cyan-500/5 p-2"><p className="text-xs text-cyan-200">AFTER</p><p className="text-sm font-bold text-white">{compare.newS.toFixed(1)} m · P{compare.newPosition}</p></div>
-          <p className="col-span-2 text-center text-sm text-cyan-200">{compare.won?"🏁 Finished first!":compare.distanceDelta>.5?`+ ${compare.distanceDelta.toFixed(1)} m further`:compare.distanceDelta<-.5?`${Math.abs(compare.distanceDelta).toFixed(1)} m shorter this time`:"Same distance this time"}</p>
+          <p className="col-span-2 text-center text-sm text-cyan-200">{compare.won?compare.newPosition===1?"🏁 Finished first!":`🏁 Finished P${compare.newPosition}!`:compare.distanceDelta>.5?`+ ${compare.distanceDelta.toFixed(1)} m further`:compare.distanceDelta<-.5?`${Math.abs(compare.distanceDelta).toFixed(1)} m shorter this time`:"Same distance this time"}</p>
         </div>
         <PitReplay primary={link.result} original={link.original} marker={marker} options={options}/>
       </>:null}

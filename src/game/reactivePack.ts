@@ -13,7 +13,6 @@ const TELL_TICKS = 12; // 200ms of warning before a deliberate move.
 const SHIFT_TICKS = 30;
 const HOLD_TICKS = 72;
 const RETURN_TICKS = 42;
-const END_TICKS = TELL_TICKS + SHIFT_TICKS + HOLD_TICKS + RETURN_TICKS;
 const BRAKE_TICKS = 48;
 
 function smooth(x: number): number {
@@ -21,15 +20,16 @@ function smooth(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function lateralShift(move: PackMove, tick: number): number {
+function lateralShift(move: PackMove, tick: number, tellTicks:number): number {
   const age = tick - move.startTick;
-  return move.shift * smooth((age - TELL_TICKS) / SHIFT_TICKS) *
-    (1 - smooth((age - TELL_TICKS - SHIFT_TICKS - HOLD_TICKS) / RETURN_TICKS));
+  return move.shift * smooth((age - tellTicks) / SHIFT_TICKS) *
+    (1 - smooth((age - tellTicks - SHIFT_TICKS - HOLD_TICKS) / RETURN_TICKS));
 }
 
 /** The pack reacts to the physical approach; no access to raw controls or future inputs. */
-export function reactToApproach(track: TrackDef, player: PlayerState, cars: AiCarState[], tick: number, moves: PackMove[]): void {
-  const active = moves.find(m => tick - m.startTick < END_TICKS);
+export function reactToApproach(track: TrackDef, player: PlayerState, cars: AiCarState[], tick: number, moves: PackMove[],tellTicks=TELL_TICKS): void {
+  const endTicks=tellTicks+SHIFT_TICKS+HOLD_TICKS+RETURN_TICKS;
+  const active = moves.find(m => tick - m.startTick < endTicks);
   if (!active) {
     // Only one moving defender at a time. Commit to a side; no chasing the player.
     let candidate: AiCarState | undefined;
@@ -54,16 +54,16 @@ export function reactToApproach(track: TrackDef, player: PlayerState, cars: AiCa
   for (const move of moves) {
     const age = tick - move.startTick;
     const car = cars.find(c => c.id === move.defenderId);
-    if (!car || age >= END_TICKS) continue;
+    if (!car || age >= endTicks) continue;
     const width = sampleTrack(track, car.s).halfWidth - 1.35;
-    const shift = lateralShift(move, tick);
+    const shift = lateralShift(move, tick,tellTicks);
     car.d = Math.max(-width, Math.min(width, car.d + shift));
     const pt = trackToWorld(track, car.s, car.d);
     car.x = pt.x; car.y = pt.y;
-    car.heading = pt.heading + car.yawOffset + Math.atan2((shift - lateralShift(move, tick - 1)) * 60, car.v);
-    car.defending = age < TELL_TICKS + SHIFT_TICKS + HOLD_TICKS ? (move.shift < 0 ? -1 : 1) : undefined;
+    car.heading = pt.heading + car.yawOffset + Math.atan2((shift - lateralShift(move, tick - 1,tellTicks)) * 60, car.v);
+    car.defending = age < tellTicks + SHIFT_TICKS + HOLD_TICKS ? (move.shift < 0 ? -1 : 1) : undefined;
     // An actual adjacent follower brakes when the defender enters its path.
-    if (age >= TELL_TICKS && move.followerId === undefined) {
+    if (age >= tellTicks && move.followerId === undefined) {
       const follower = cars.filter(c => c.id !== car.id && car.s - c.s >= 5 && car.s - c.s <= 19 &&
         Math.abs(car.d - c.d) < 2.6 && Math.abs(car.d - shift - c.d) >= 2.6 &&
         !moves.some(m => m.followerId === c.id)).sort((a,b) => b.s - a.s)[0];

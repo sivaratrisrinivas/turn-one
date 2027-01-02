@@ -1,7 +1,7 @@
 import {createSimulation,stepSimulation} from "../src/game/engine.ts";
 import {sampleTrack} from "../src/game/tracks.ts";
 import type {GameMode,LaunchQuality,SimState,InputState} from "../src/game/types.ts";
-export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal"): SimState {
+export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "normal", speedCap=Infinity): SimState {
   const sim = createSimulation(mode, launchQuality);
   const wps = sim.safeControlWaypoints;
 
@@ -23,7 +23,7 @@ export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "norma
     return { d: last.d, v: last.targetV };
   }
 
-  for (let step = 0; step < (mode.kind==="daily"&&mode.route==="endurance"?12000:3300); step++) {
+  for (let step = 0; step < (mode.kind==="daily"&&(mode.route==="endurance"||mode.route==="arcade")?12000:3300); step++) {
     if (sim.status === "finished" || sim.status === "crashed") break;
 
     const p = sim.player;
@@ -31,7 +31,7 @@ export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "norma
     const ref = desiredAtS(lookAheadS);
     let targetD = ref.d;
 
-    for (const car of sim.aiCars) {
+    for (const car of sim.arcade?[...sim.aiCars,...sim.arcade.trafficCars]:sim.aiCars) {
       const ds = car.s - p.s;
       if (ds > -3.5 && ds < 16) {
         const dd = targetD - car.d;
@@ -55,7 +55,7 @@ export function driveToWin(mode: GameMode, launchQuality: LaunchQuality = "norma
     const input: InputState = {
       left: errD < -0.25,
       right: errD > 0.25,
-      brake: p.v > ref.v + 2.5,
+      brake: p.v > Math.min(ref.v,speedCap) + 2.5,
     };
 
     stepSimulation(sim, input);

@@ -3,13 +3,14 @@
 Run against a production Next.js server:
   CHROMIUM_PATH=/path/to/chromium python scripts/feedback_browser.py
 """
-import os, json
+import os, json, subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 BASE=os.environ.get("BASE","http://127.0.0.1:3097")
 OUT=Path(os.environ.get("AUDIT_OUT","/tmp/turn-feedback"))
 OUT.mkdir(parents=True,exist_ok=True)
+LEGACY=BASE+"/?ghost="+json.loads(subprocess.check_output(["node","scripts/grand_fixture.ts"],text=True))["ghost"]
 
 def snapshot(page,name):
     page.screenshot(path=str(OUT/name))
@@ -36,7 +37,7 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={"width":1366,"height":768})
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
-    page.goto(BASE)
+    page.goto(LEGACY)
     launch=page.get_by_test_id("launch-btn")
     expect(launch).to_be_visible()
     expect(page.get_by_test_id("race-objective")).to_contain_text("Start last. Finish first.")
@@ -91,7 +92,7 @@ with sync_playwright() as p:
     mobile=browser.new_page(viewport={"width":390,"height":844},device_scale_factor=2,has_touch=True,is_mobile=True)
     mobile.emulate_media(reduced_motion="reduce")
     mobile.on("pageerror",lambda e:errors.append(str(e)))
-    mobile.goto(BASE)
+    mobile.goto(LEGACY)
     expect(mobile.get_by_test_id("race-objective")).to_be_visible()
     expect(mobile.get_by_test_id("launch-btn")).to_be_visible()
     assert mobile.evaluate("document.documentElement.scrollWidth<=innerWidth")
