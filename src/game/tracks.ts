@@ -458,7 +458,7 @@ export function getTodayDateStr(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function getDailyMode(dateStr: string, route: DailyRoute = "progressive"): Extract<GameMode, {kind: "daily"}> {
+export function getDailyMode(dateStr: string, route: DailyRoute = "tactical"): Extract<GameMode, {kind: "daily"}> {
   const [y, m, d] = dateStr.split("-").map(Number);
   const utc = Date.UTC(y, (m || 1) - 1, d || 1);
   const dayNumber = Math.max(1, Math.floor((utc - EPOCH_UTC) / 86400000) + 1);

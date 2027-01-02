@@ -1,3 +1,4 @@
+import { DAILY_RULES } from "./dailyRules.ts";
 import type { GameMode, TrackDef } from "./types.ts";
 
 // Difficulty is course data, never a separate race or retry budget.
@@ -21,5 +22,5 @@ export function raceStage(track: TrackDef, s: number) {
 }
 
 export function progressiveStage(mode: GameMode, track: TrackDef, s: number) {
-  return mode.kind === "daily" && mode.route === "progressive" ? raceStage(track, s) : null;
+  return mode.kind === "daily" && DAILY_RULES[mode.route].layout === "progressive" ? raceStage(track, s) : null;
 }

@@ -541,6 +541,114 @@
   },
   {
     "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "normal",
+    "digest": "961e330b23474c04c5ecf8b66407c8513612a47ff447b08f6613bd3accba6100"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "bog",
+    "digest": "25fd30663e5525a2a2b6091c55eb966a2150458553e391b3dd9c4a3f9b6db5f8"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-02",
+      "dayNumber": 8,
+      "trackId": "interlagos-senna-s",
+      "seed": "daily-2027-01-02-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "perfect",
+    "digest": "6c16b2f7896d8e16a1947121ab249c65115b130a8418efb696d29b64cdd0b054"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "normal",
+    "digest": "4dce800dc9f73134bc8c964aef90ff6d10aa353371dacc606ef4384564a6a836"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "bog",
+    "digest": "41f230c3fbdc3642578628fc1d7574f09e33b821b9f37552703fa0fad3c2a43b"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-08",
+      "dayNumber": 14,
+      "trackId": "yas-marina-hairpin",
+      "seed": "daily-2027-01-08-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "perfect",
+    "digest": "5042851a90f2e68ee13ae4b9e3ee759047727c2db8b0a980e0bbb71a307e96b3"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "normal",
+    "digest": "05c65e2fcf2a27ecd6b2d41544436e71cbd54d76729b1d2bdbbd3442fba5e35a"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "bog",
+    "digest": "0e669d4925c28a7ca0bf7642b6fbb865df88def368001a31a6bebb6888a64430"
+  },
+  {
+    "mode": {
+      "kind": "daily",
+      "dateStr": "2027-01-15",
+      "dayNumber": 21,
+      "trackId": "monza-t1",
+      "seed": "daily-2027-01-15-endurance-v1",
+      "route": "progressive"
+    },
+    "launch": "perfect",
+    "digest": "a80815d149b281ab94a4734ea8caeb36e018a547469f928e2d43153486fb5cfd"
+  },
+  {
+    "mode": {
       "kind": "practice",
       "trackId": "monaco-sainte-devote",
       "label": "Monaco Sainte Dévote",

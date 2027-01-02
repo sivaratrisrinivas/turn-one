@@ -23,5 +23,6 @@ function linkFor(run:typeof sim){
 const wet=Array.from({length:48},(_,i)=>getDailyMode(new Date(Date.UTC(2027,0,2+i)).toISOString().slice(0,10))).find(m=>m.trackId==="singapore-wet");
 if(!wet)throw new Error("Wet date missing");
 const wetRun=driveToWin(wet);
+const duel=driveToWin(getDailyMode("2027-01-03"));
 console.log(JSON.stringify({link:linkFor(run),inputs:run.recordedInputs,time:run.time,retries:run.arcade.retriesLeft,
-  marks:[marks[1]+400,marks[2]+260,marks[3]+240],wet:{link:linkFor(wetRun),inputs:wetRun.recordedInputs.slice(0,400)}}));
+  marks:[marks[1]+400,marks[2]+260,marks[3]+240],duel:{link:linkFor(duel),inputs:duel.recordedInputs,time:duel.time},wet:{link:linkFor(wetRun),inputs:wetRun.recordedInputs.slice(0,400)}}));

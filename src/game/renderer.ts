@@ -7,7 +7,7 @@ import type {
   SimState,
 } from "./types.ts";
 import { drawCircuit, arcadeGround, DEFAULT_RENDER_OPTIONS, type RenderOptions } from "./circuitArt.ts";
-import { RECOVERY_SECONDS,IMPACT_TINT_SECONDS } from "./arcade.ts";
+import { RECOVERY_SECONDS,IMPACT_TINT_SECONDS,doorPhase } from "./arcade.ts";
 import { drawCarBody, drawCarLights, drawContactShadow } from "./carArt.ts";
 
 function circle(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
@@ -17,6 +17,14 @@ function circle(ctx: CanvasRenderingContext2D, x: number, y: number, radius: num
 
 function line(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number): void {
   ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+}
+
+function roadCue(ctx:CanvasRenderingContext2D,text:string,x:number,y:number,color:string):void {
+  ctx.save();ctx.translate(x,y-3.2);
+  ctx.font="bold 1.35px monospace";ctx.textAlign="center";ctx.textBaseline="middle";
+  const width=ctx.measureText(text).width+1.1;
+  ctx.fillStyle="rgba(9,13,18,.94)";ctx.fillRect(-width/2,-.9,width,1.8);
+  ctx.fillStyle=color;ctx.fillText(text,0,0);ctx.restore();
 }
 
 function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, color: string): void {
@@ -492,21 +500,22 @@ export function renderSimulation(
       false,
       state.track.isWet
     );
-    // Tell before movement, and brake lights plus a short label on the reacting car.
-    if (car.defending || car.reactionBrake) {
-      const label = car.defending ? (car.defending < 0 ? "← DEFEND" : "DEFEND →") : "BRAKING";
-      ctx.save();
-      ctx.translate(car.x, car.y - 3.2);
-      ctx.font = "bold 1.35px monospace";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "rgba(9,13,18,.94)";
-      const w = ctx.measureText(label).width + 1.1;
-      ctx.fillRect(-w/2,-.9,w,1.8);
-      ctx.fillStyle = car.defending ? "#ffcf70" : "#ff9292";
-      ctx.fillText(label,0,0);
-      ctx.restore();
+  }
+  // Draw clues after every car so passing traffic cannot cover the labels.
+  for(const car of visibleCars){
+    const hunter = state.arcade?.kind==="tactical" && state.arcade.hunter?.id===car.id;
+    if (hunter || car.defending || car.reactionBrake) {
+      const cue = hunter ? "HUNTER" : car.defending ? (car.defending<0?"← DEFEND":"DEFEND →") : "BRAKING";
+      roadCue(ctx,cue,car.x,car.y,hunter||car.defending?"#ffcf70":"#ff9292");
     }
+  }
+  // One cue centered above each physical pair; no extra HUD or pop-up.
+  for(const a of state.arcade?.trafficCars??[]){
+    if(a.kind!=="door"||a.id!==a.pairId||a.s<state.player.s-4||!inView(a.x,a.y,27))continue;
+    const b=state.arcade?.trafficCars.find(c=>c.id===a.id+1);
+    if(!b)continue;
+    const phase=doorPhase(a.startTick,state.tick),text=`GAP ${phase.cue}`;
+    roadCue(ctx,text,(a.x+b.x)/2,(a.y+b.y)/2,phase.cue==="OPEN"||phase.cue==="OPENING"?"#67e8f9":"#ffcf70");
   }
 
   // 8. Player Car (with 1.2s invulnerability flicker + cyan shield ring in Gauntlet)
